@@ -144,7 +144,7 @@ public actor AppleSpeechEngine: SpeechEngine {
             self.outputContinuation = continuation
         }
 
-        let (inputSequence, inputContinuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(max: 256))
+        let (inputSequence, inputContinuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
         self.inputContinuation = inputContinuation
 
         resultsTask = Task { [weak self] in

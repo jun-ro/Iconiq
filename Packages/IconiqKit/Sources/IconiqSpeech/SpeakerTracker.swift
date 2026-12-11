@@ -198,12 +198,12 @@ public actor SpeakerTracker: SpeakerTracking {
         finished = false
         started = true
 
-        // Oldest frames drop first if the consumer lags: diarization is
-        // explicitly droppable, speech is not.
-        let stream = AsyncThrowingStream<SpeakerFrames, Error>(bufferingPolicy: .bufferingOldest(max: 512)) { continuation in
+        // Dropping happens in the bounded audio queue (oldest diarization
+        // work first); the stream itself must not reorder/drop silently.
+        let stream = AsyncThrowingStream<SpeakerFrames, Error>(bufferingPolicy: .unbounded) { continuation in
             self.continuation = continuation
         }
-        let (signals, signalContinuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingOldest(max: 64))
+        let (signals, signalContinuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .unbounded)
         self.workSignal = signalContinuation
         worker = Task { [weak self] in
             for await _ in signals {
