@@ -42,9 +42,11 @@ final class MediaPipelineTests: XCTestCase {
 
         let asset = AVURLAsset(url: videoURL)
         let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        let videoTrackCount = try await asset.loadTracks(withMediaType: .video).count
+        let audioTrackCount = try await asset.loadTracks(withMediaType: .audio).count
         XCTAssertGreaterThan(duration, 5)
-        XCTAssertEqual(try await asset.loadTracks(withMediaType: .video).count, 1)
-        XCTAssertEqual(try await asset.loadTracks(withMediaType: .audio).count, 1)
+        XCTAssertEqual(videoTrackCount, 1)
+        XCTAssertEqual(audioTrackCount, 1)
 
         // One real still per content kind, attached so it lands in TestResults.xcresult.
         for still in result.stills {

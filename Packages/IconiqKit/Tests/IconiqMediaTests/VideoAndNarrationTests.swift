@@ -65,12 +65,12 @@ final class VideoAndNarrationTests: XCTestCase {
 
         let asset = AVURLAsset(url: output)
         let assetDuration = try await asset.load(.duration)
-        XCTAssertEqual(CMTimeGetSeconds(assetDuration), 1.0, accuracy: 0.35)
         let tracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(CMTimeGetSeconds(assetDuration), 1.0, accuracy: 0.35)
         XCTAssertEqual(tracks.count, 1)
         let size = try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int64 ?? 0
         XCTAssertGreaterThan(size, 5_000)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertEqual(audioTracks.count, 1)
     }
 }
