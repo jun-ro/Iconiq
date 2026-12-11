@@ -63,7 +63,7 @@ public enum SpeechText {
             ("+", " plus "), ("=", " equals "),
         ]
         for (symbol, replacement) in symbols {
-            text = text.replacing(symbol, with: replacement)
+            text = text.replacingOccurrences(of: String(symbol), with: replacement)
         }
         // Collapse whitespace left behind by substitutions.
         let parts = text.split(whereSeparator: { $0.isWhitespace })
@@ -179,11 +179,11 @@ public final class SpeechNarrator: SentenceNarrating, @unchecked Sendable {
         let channels = Int(buffer.format.channelCount)
         for ch in 0..<channels {
             guard let src = buffer.floatChannelData?[ch], let dst = copy.floatChannelData?[ch] else { continue }
-            dst.update(bufferPointer: src, count: Int(buffer.frameLength))
+            dst.update(from: src, count: Int(buffer.frameLength))
         }
         if buffer.format.commonFormat != .pcmFormatFloat32, let intSrc = buffer.int16ChannelData, let intDst = copy.int16ChannelData {
             for ch in 0..<channels {
-                intDst[ch].update(bufferPointer: intSrc[ch], count: Int(buffer.frameLength))
+                intDst[ch].update(from: intSrc[ch], count: Int(buffer.frameLength))
             }
         }
         return copy
