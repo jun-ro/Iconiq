@@ -101,10 +101,12 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
             try await self.load(into: view)
             let json = (try? JSONSerialization.data(withJSONObject: [latex])) ?? Data("[]".utf8)
             let texJSON = String(data: json, encoding: .utf8) ?? "\"\""
+            // texJSON is `["..."]`; the script needs just the quoted string as a JS value.
+            let texLiteral = String(texJSON.dropFirst().dropLast())
             let script = """
             window.__error = null;
             try {
-              katex.render(\($texJSON.dropFirst().dropLast()), document.getElementById('m'),
+              katex.render(\(texLiteral), document.getElementById('m'),
                 {throwOnError: true, trust: false, strict: 'error'});
             } catch (e) { window.__error = String((e && e.message) || e); }
             'rendered';
@@ -165,10 +167,11 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     }
 
     private func withTimeout<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
+        let limit = timeout
+        return try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { @MainActor in try await operation() }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(0.1, timeout) * 1_000_000_000))
+                try await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
                 throw EquationRendererError.timedOut
             }
             defer { group.cancelAll() }
