@@ -249,10 +249,11 @@ public actor NotesEngine: NotesWriting {
             self.focusedSlot = focusedSlot
         }
 
-        // Deduplicate by id (last wins), then order.
+        // Deduplicate by id (last wins), then put in spoken order. Recovered
+        // text has a later id than the live text that follows it.
         var byID: [Int: TranscriptSegment] = [:]
         for segment in transcript { byID[segment.id] = segment }
-        let ordered = byID.values.sorted { $0.id < $1.id }
+        let ordered = byID.values.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         var current = sessionID == session ? notes : LectureNotes()
         guard !ordered.isEmpty else { return current }
         if sessionID == session {

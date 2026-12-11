@@ -247,7 +247,9 @@ public actor FileSessionStore: SessionStoring {
                 byID[segment.id] = segment // Last line per id wins.
             }
         }
-        return byID.values.sorted { $0.id < $1.id }
+        // Reading order. Text recovered from the safety audio gets a later id
+        // than the live text after it, and ids must not change once notes cite them.
+        return byID.values.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
 
     private func sessionDirectory(_ id: UUID) -> URL {
