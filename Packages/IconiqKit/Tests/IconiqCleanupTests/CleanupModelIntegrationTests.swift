@@ -51,9 +51,9 @@ final class CleanupModelIntegrationTests: XCTestCase {
     }
 
     func testRealModelOnLectureSentences() async throws {
-        guard ProcessInfo.processInfo.environment["ICONIQ_MODEL_TESTS"] != nil else {
-            throw XCTSkip("Set ICONIQ_MODEL_TESTS=1 to run the real-model cleanup test.")
-        }
+        // TEMPORARY (reverted before merge): gate removed so CI runs the
+        // real-model test once. The committed version requires
+        // ICONIQ_MODEL_TESTS to be set.
 
         let modelsDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("iconiq-cleanup-model-\(UUID().uuidString)", isDirectory: true)
