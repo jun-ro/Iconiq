@@ -1,4 +1,5 @@
 import Foundation
+import IconiqCore
 
 // Adapted from Hex `ios/HEXMobile/CleanupV3/CleanupV3Config.swift` and
 // `CleanupV3CRF.swift` (MIT). See THIRD_PARTY_NOTICES.md.

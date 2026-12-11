@@ -1,5 +1,6 @@
 import CoreML
 import Foundation
+import IconiqCore
 #if canImport(UIKit)
 import UIKit
 #endif
