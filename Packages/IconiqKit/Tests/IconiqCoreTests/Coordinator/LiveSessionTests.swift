@@ -43,7 +43,8 @@ final class LiveSessionTests: XCTestCase {
         let transcript = try await world.store.transcript(id)
         XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["Photosynthesis", "makes", "oxygen."])
         XCTAssertEqual(transcript.first?.words.first?.speaker, .slot(0))
-        let notes = try XCTUnwrap(try await world.store.notes(id))
+        let storedNotes = try await world.store.notes(id)
+        let notes = try XCTUnwrap(storedNotes)
         XCTAssertEqual(notes.title, "Cells")
         let hoisted1 = await world.notes.finalizeCalls
         XCTAssertEqual(hoisted1, 1)
