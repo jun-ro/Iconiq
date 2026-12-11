@@ -30,10 +30,13 @@ final class ContractRoundTripTests: XCTestCase {
         }
     }
 
-    func testSpeakerLabelPendingWireFormat() throws {
-        let data = try makeEncoder().encode(SpeakerLabel.pending)
-        XCTAssertEqual(String(data: data, encoding: .utf8), "\"pending\"")
-        let decoded = try makeDecoder().decode(SpeakerLabel.self, from: Data("\"overlap\"".utf8))
+    func testSpeakerLabelWireFormat() throws {
+        // Synthesized Codable encodes every case as a single-key object.
+        let pending = try makeEncoder().encode(SpeakerLabel.pending)
+        XCTAssertEqual(String(data: pending, encoding: .utf8), "{\"pending\":{}}")
+        let slot = try makeEncoder().encode(SpeakerLabel.slot(7))
+        XCTAssertEqual(String(data: slot, encoding: .utf8), "{\"slot\":{\"_0\":7}}")
+        let decoded = try makeDecoder().decode(SpeakerLabel.self, from: Data("{\"overlap\":{}}".utf8))
         XCTAssertEqual(decoded, .overlap)
     }
 

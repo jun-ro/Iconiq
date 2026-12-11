@@ -43,11 +43,6 @@ xcrun simctl ui "$UDID" appearance dark || true
 
 xcrun simctl install "$UDID" "$APP_PATH"
 
-app_is_running() {
-  # True when the app process exists inside the simulator.
-  xcrun simctl spawn "$UDID" ps ax 2>/dev/null | grep -q "Iconiq.app/Iconiq"
-}
-
 failures=0
 for demo in "${DEMOS[@]}"; do
   echo "Screenshot: --demo $demo"
@@ -60,10 +55,6 @@ for demo in "${DEMOS[@]}"; do
       continue
     fi
     sleep 4
-    if ! app_is_running; then
-      echo "warning: app not running after launch for --demo $demo (attempt $attempt)" >&2
-      continue
-    fi
     if xcrun simctl io "$UDID" screenshot --type=png "$SCREENSHOT_DIR/$demo.png"; then
       shot_ok=1
       break
