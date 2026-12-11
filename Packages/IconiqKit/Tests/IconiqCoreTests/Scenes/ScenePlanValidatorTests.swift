@@ -105,11 +105,11 @@ final class ScenePlanValidatorTests: XCTestCase {
         var report = ScenePlanValidator.validate(plan, segments: segments)
         XCTAssertTrue(report.issues(for: "s1").contains { $0.field == "heading" && $0.isError })
 
-        // 6 + 6 = 12 is derived from segment 8 (which cites 6 but not 12);
+        // 6 + 6 = 12 is derived from segment 1 (which cites 6 but not 12);
         // in a worked step it is allowed but flagged for review.
         plan = validPlan()
         var eq = plan.scenes[2]
-        eq.sources = [8]
+        eq.sources = [1]
         eq.content = SceneContent(equation: WorkedEquation(
             problem: "Balance the equation.",
             steps: [WorkedEquation.Step(id: "e1", latex: "6 + 6 = 12")],

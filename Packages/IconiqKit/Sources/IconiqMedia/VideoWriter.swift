@@ -181,25 +181,36 @@ public final class VideoWriter: @unchecked Sendable {
     /// Appends one sentence audio file (uniform format from `SpeechNarrator`, or a same-format
     /// stand-in) starting at `startTime`, sample buffers in presentation order.
     public func appendAudio(fileURL: URL, at startTime: CMTime) throws {
+        try appendAudio(fileURL: fileURL, at: startTime, startOffset: 0, duration: .infinity)
+    }
+
+    /// Appends a slice of one sentence file. `at` is the timeline time of `startOffset` in the
+    /// file. The pipeline feeds slices in step with video frames: AVAssetWriter stalls either
+    /// input when the other runs far ahead of the shared timeline.
+    public func appendAudio(fileURL: URL, at startTime: CMTime, startOffset: TimeInterval, duration: TimeInterval) throws {
         guard let audioInput else { throw VideoWriterError.setupFailed("call start() first") }
-        if isCancelled { throw VideoWriterError.cancelled }
+        if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
         let file = try AVAudioFile(forReading: fileURL)
         let format = file.processingFormat
         guard let fmtDesc = audioFormatDescription(format: format) else {
             throw VideoWriterError.appendFailed("cannot describe audio format \(format)")
         }
+        let startFrame = Int64(startOffset * format.sampleRate)
+        guard startFrame < Int64(file.length) else { return }
+        let endFrame: Int64 = duration.isFinite
+            ? min(Int64(file.length), startFrame + Int64(duration * format.sampleRate))
+            : Int64(file.length)
+        file.framePosition = startFrame
         let chunkFrames: AVAudioFrameCount = 1024
-        while file.framePosition < Int64(file.length) {
-            if isCancelled { throw VideoWriterError.cancelled }
-            if CMTimeGetSeconds(startTime) + Double(file.framePosition) / format.sampleRate > CMTimeGetSeconds(lastFrameTime) + 2 {
-                // Audio must not run far ahead of video; the pipeline appends per scene, so this is a guard only.
-            }
+        while file.framePosition < endFrame {
+            if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames) else {
                 throw VideoWriterError.appendFailed("audio buffer allocation failed")
             }
-            let framesToRead = min(chunkFrames, AVAudioFrameCount(file.length - file.framePosition))
+            let framesToRead = min(chunkFrames, AVAudioFrameCount(endFrame - file.framePosition))
             try file.read(into: buffer, frameCount: framesToRead)
-            let position = CMTime(value: file.framePosition - Int64(buffer.frameLength),
+            if buffer.frameLength == 0 { break }
+            let position = CMTime(value: file.framePosition - Int64(buffer.frameLength) - startFrame,
                                   timescale: Int32(format.sampleRate))
             let pts = CMTimeAdd(startTime, position)
             let duration = CMTime(value: Int64(buffer.frameLength), timescale: Int32(format.sampleRate))

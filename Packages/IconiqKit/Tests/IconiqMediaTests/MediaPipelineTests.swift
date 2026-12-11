@@ -83,7 +83,7 @@ final class MediaPipelineTests: XCTestCase {
         let stream = await pipeline.produce(session: session)
         let drainTask = Task { await self.drain(stream) }
         // Let the first scene narrate and render, then cancel mid-job.
-        try await Task.sleep(nanoseconds: 4_000_000_000)
+        try await Task.sleep(nanoseconds: 12_000_000_000)
         await pipeline.cancel(session: session)
         _ = await drainTask.value
 

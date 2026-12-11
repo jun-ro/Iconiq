@@ -300,6 +300,23 @@ public actor MediaPipeline: MediaProducing {
                 let frameCount = max(1, Int(ceil(timing.duration * Double(config.fps))))
                 var lastImage: CGImage?
                 var lastImageTime: TimeInterval = -1
+                // Audio is fed in slices alongside the frames (0.25 s lookahead): AVAssetWriter
+                // stalls either input when the other runs far ahead of the shared timeline.
+                var audioCursors: [Int: TimeInterval] = [:]
+                func feedAudio(upTo sceneTime: TimeInterval) throws {
+                    for audio in sentenceAudios {
+                        let sentenceStart = timing.start(ofSentence: audio.index)
+                        let cursor = audioCursors[audio.index] ?? 0
+                        let target = min(audio.duration, max(0, sceneTime - sentenceStart))
+                        if target > cursor + 0.001 {
+                            try writer.appendAudio(
+                                fileURL: audio.fileURL,
+                                at: CMTime(seconds: globalTime + sentenceStart + cursor, preferredTimescale: 600),
+                                startOffset: cursor, duration: target - cursor)
+                            audioCursors[audio.index] = target
+                        }
+                    }
+                }
                 for frame in 0..<frameCount {
                     if frame % 30 == 0 {
                         try checkCancelled(session)
@@ -320,12 +337,9 @@ public actor MediaPipeline: MediaProducing {
                     try autoreleasepool {
                         try writer.appendFrame(image: image, presentationTime: CMTime(seconds: globalTime + t, preferredTimescale: 600))
                     }
+                    try feedAudio(upTo: t + 0.25)
                 }
-                // Audio goes in after this scene's frames: AVAssetWriter stalls an audio input
-                // that runs ahead of the video timeline.
-                for audio in sentenceAudios {
-                    try writer.appendAudio(fileURL: audio.fileURL, at: CMTime(seconds: globalTime + timing.start(ofSentence: audio.index), preferredTimescale: 600))
-                }
+                try feedAudio(upTo: timing.duration + 1)
                 globalTime += timing.duration
                 manifest.upsert(MediaManifest.SceneRecord(
                     id: scene.id, status: "rendered", duration: timing.duration,
