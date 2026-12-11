@@ -333,9 +333,9 @@ public actor GoogleDriveDestination: SyncDestination {
 
     /// Quota/auth mapping. Rate limiting is retryable (`server`), exhausted storage quota maps to
     /// `storageFull`, and a 401 that survives a token refresh is `unauthorized`.
-    static func driveError(status: Int, body: String) -> SyncError? {
+    static func driveError(status: Int, body: String?) -> SyncError? {
         if (200...299).contains(status) || status == 308 { return nil }
-        let text = body.lowercased()
+        let text = (body ?? "").lowercased()
         if status == 401 { return .unauthorized }
         if status == 403 || status == 429 {
             if text.contains("quotaexceeded") || text.contains("storagequota") || text.contains("quota exceeded") {
