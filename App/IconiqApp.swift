@@ -20,35 +20,43 @@ struct LaunchOptions: Sendable {
 
 @main
 struct IconiqApp: App {
-    @State private var launchOptions = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var demo: DemoApp?
+    @State private var controller: AppController?
+    private let backgroundTime = BackgroundTime()
+
+    init() {
+        let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments)
+        if let screen = options.demo {
+            _demo = State(initialValue: DemoApp(screen: screen))
+            _controller = State(initialValue: nil)
+        } else {
+            _demo = State(initialValue: nil)
+            _controller = State(initialValue: AppModel.makeController())
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
-            if let demo = launchOptions.demo {
-                // Demo wiring only: in-memory content for screenshots/previews. The real
-                // composition root replaces this when the app modules are connected.
-                IconiqRootView(app: DemoApp(screen: demo))
-            } else {
-                NotConnectedView()
+            if let demo {
+                IconiqRootView(app: demo)
+            } else if let controller {
+                IconiqRootView(app: controller)
             }
         }
-    }
-}
-
-/// Shown until the composition task connects the real modules.
-private struct NotConnectedView: View {
-    var body: some View {
-        ZStack {
-            Color(red: 0.024, green: 0.024, blue: 0.027).ignoresSafeArea()
-            VStack(spacing: 10) {
-                Text("Iconiq")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                    .foregroundStyle(Color(red: 1.0, green: 0.965, blue: 0.918))
-                Text("Not connected yet.")
-                    .font(.system(.body, design: .rounded, weight: .semibold))
-                    .foregroundStyle(.secondary)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard let controller else { return }
+            switch phase {
+            case .active:
+                backgroundTime.end()
+                // Continues sessions that still need text, notes, a video or sync.
+                Task { await controller.refresh() }
+            case .background:
+                // A live recording keeps the app running by itself.
+                if controller.live == nil || controller.live?.status == .finishing { backgroundTime.begin() }
+            default:
+                break
             }
         }
-        .preferredColorScheme(.dark)
     }
 }

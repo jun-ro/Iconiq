@@ -202,7 +202,8 @@ public actor SessionFinisher {
         }
 
         // 4. Media.
-        if meta.phase == .needsMedia, forceMedia || deps.autoMakeMedia {
+        // Not during a lecture: rendering heats the phone and slows speech.
+        if meta.phase == .needsMedia, forceMedia || (deps.autoMakeMedia && recording.isEmpty) {
             let stream = await deps.media.produce(session: id)
             var last: MediaStage?
             for await stage in stream {
@@ -271,7 +272,9 @@ public actor SessionFinisher {
         }
 
         for gap in pending {
-            if Task.isCancelled { return .waiting }
+            // A second speech model next to the live one could use up the
+            // phone's memory and end the recording.
+            if Task.isCancelled || !recording.isEmpty { return .waiting }
             let end = gap.end ?? max(duration, gap.start)
             let words: [TranscriptWord]
             do {
@@ -328,6 +331,7 @@ public actor SessionFinisher {
         let start = max(0, gap.start - 1)
         let end = gap.end.map { $0 + 1 }
         for try await event in deps.transcribeFile(url, start, end, engine) {
+            if !recording.isEmpty { throw CancellationError() }
             switch event {
             case .words(let batch): words.append(contentsOf: batch)
             case .partial: break

@@ -118,7 +118,8 @@ public final class AppController: AppControlling {
                 await self.reloadSessions()
                 if self.live?.meta.id == id { self.live = nil }
                 await self.finisher.continueSession(id)
-                await self.reloadSessions()
+                // Also picks up older sessions that waited for this recording.
+                await self.refresh()
             }
         }
         session.onDiscarded = { [weak self] id in

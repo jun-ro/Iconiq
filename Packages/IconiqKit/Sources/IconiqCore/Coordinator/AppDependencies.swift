@@ -148,6 +148,8 @@ public struct AppDependencies: Sendable {
             : defaults.bool(forKey: CoordinatorSettingsKey.speakerFocusEnabled)
     }
     public var cleanupEnabledSetting: Bool {
-        defaults.bool(forKey: CoordinatorSettingsKey.cleanupEnabled)
+        defaults.object(forKey: CoordinatorSettingsKey.cleanupEnabled) == nil
+            ? true
+            : defaults.bool(forKey: CoordinatorSettingsKey.cleanupEnabled)
     }
 }
