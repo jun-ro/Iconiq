@@ -139,7 +139,10 @@ public enum NotePatchApplier {
         }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed == value, trimmed.count <= maxIDLength,
-              !trimmed.contains(where: { $0.isWhitespace || $0.isControl })
+              trimmed.unicodeScalars.allSatisfy({
+                  !CharacterSet.whitespacesAndNewlines.contains($0)
+                      && !CharacterSet.controlCharacters.contains($0)
+              })
         else {
             throw NotePatchError.invalidID(value)
         }
