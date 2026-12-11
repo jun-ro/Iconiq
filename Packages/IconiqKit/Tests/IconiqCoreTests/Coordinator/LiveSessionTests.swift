@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import IconiqCore
 
+@MainActor
 final class LiveSessionTests: XCTestCase {
     func testHappyPathThroughController() async throws {
         let world = World()
@@ -44,9 +45,12 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(transcript.first?.words.first?.speaker, .slot(0))
         let notes = try XCTUnwrap(try await world.store.notes(id))
         XCTAssertEqual(notes.title, "Cells")
-        XCTAssertEqual(await world.notes.finalizeCalls, 1)
-        XCTAssertEqual(await world.media.produceCalls, 1)
-        XCTAssertGreaterThanOrEqual(await world.sync.syncNowCalls, 1)
+        let hoisted1 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted1, 1)
+        let hoisted2 = await world.media.produceCalls
+        XCTAssertEqual(hoisted2, 1)
+        let hoisted3 = await world.sync.syncNowCalls
+        XCTAssertGreaterThanOrEqual(hoisted3, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: world.safetyURL(id).path), "safety audio deleted once transcript complete")
     }
 
@@ -325,6 +329,7 @@ final class LiveSessionTests: XCTestCase {
         capture.emitChunk(start: 1, seconds: 1)
         for _ in 0..<200 { await Task.yield() }
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
-        XCTAssertEqual(try await world.store.list().count, 0)
+        let hoisted4 = try await world.store.list().count
+        XCTAssertEqual(hoisted4, 0)
     }
 }

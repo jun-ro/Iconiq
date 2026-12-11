@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import IconiqCore
 
+@MainActor
 final class FinisherAndControllerTests: XCTestCase {
     private func seed(
         _ world: World,
@@ -35,9 +36,12 @@ final class FinisherAndControllerTests: XCTestCase {
         XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["First.", "Second."])
         XCTAssertEqual(transcript.map(\.id), [0, 1])
         XCTAssertFalse(FileManager.default.fileExists(atPath: world.safetyURL(meta.id).path))
-        XCTAssertEqual(await world.notes.finalizeCalls, 1)
-        XCTAssertEqual(await world.media.produceCalls, 1)
-        XCTAssertGreaterThanOrEqual(await world.sync.syncNowCalls, 1)
+        let hoisted1 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted1, 1)
+        let hoisted2 = await world.media.produceCalls
+        XCTAssertEqual(hoisted2, 1)
+        let hoisted3 = await world.sync.syncNowCalls
+        XCTAssertGreaterThanOrEqual(hoisted3, 1)
     }
 
     func testCrashAfterNotesSavedDoesNotRepeatFinalize() async throws {
@@ -51,7 +55,8 @@ final class FinisherAndControllerTests: XCTestCase {
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
 
-        XCTAssertEqual(await world.notes.finalizeCalls, 0, "notes already saved before the crash")
+        let hoisted4 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted4, 0, "notes already saved before the crash")
         let loaded = try await world.store.load(meta.id)
         XCTAssertEqual(loaded.phase, .ready)
         XCTAssertEqual(loaded.title, "Saved")
@@ -65,9 +70,12 @@ final class FinisherAndControllerTests: XCTestCase {
         ), duration: 1)
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(await world.notes.finalizeCalls, 0)
-        XCTAssertEqual(await world.media.produceCalls, 1)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
+        let hoisted5 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted5, 0)
+        let hoisted6 = await world.media.produceCalls
+        XCTAssertEqual(hoisted6, 1)
+        let hoisted7 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted7, .ready)
     }
 
     func testAutoMakeMediaOffWaitsUntilForced() async throws {
@@ -78,11 +86,15 @@ final class FinisherAndControllerTests: XCTestCase {
         ), duration: 1)
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(await world.media.produceCalls, 0)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .needsMedia)
+        let hoisted8 = await world.media.produceCalls
+        XCTAssertEqual(hoisted8, 0)
+        let hoisted9 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted9, .needsMedia)
         await finisher.continueSession(meta.id, forceMedia: true)
-        XCTAssertEqual(await world.media.produceCalls, 1)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
+        let hoisted10 = await world.media.produceCalls
+        XCTAssertEqual(hoisted10, 1)
+        let hoisted11 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted11, .ready)
     }
 
     func testCrashWithoutRecoveryTailDeduplicates() async throws {
@@ -100,7 +112,8 @@ final class FinisherAndControllerTests: XCTestCase {
         await finisher.continueSession(meta.id)
         let transcript = try await world.store.transcript(meta.id)
         XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["Kept.", "Tail."])
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
+        let hoisted12 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted12, .ready)
     }
 
     func testKillDuringNotesGateThenRetrySucceeds() async throws {
@@ -118,12 +131,15 @@ final class FinisherAndControllerTests: XCTestCase {
         await world.notes.releaseGate()
         await cancelling.value
         _ = await task.value
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .needsNotes)
+        let hoisted13 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted13, .needsNotes)
         // Relaunch: a fresh finisher completes the notes pass.
         let relaunched = SessionFinisher(deps: world.deps)
         await relaunched.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
-        XCTAssertGreaterThanOrEqual(await world.notes.finalizeCalls, 2)
+        let hoisted14 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted14, .ready)
+        let hoisted15 = await world.notes.finalizeCalls
+        XCTAssertGreaterThanOrEqual(hoisted15, 2)
     }
 
     func testNotes401WaitsInNeedsNotesWithTranscriptUsable() async throws {
@@ -135,13 +151,15 @@ final class FinisherAndControllerTests: XCTestCase {
         await world.notes.setFinalizeError(LLMError.unauthorized)
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .needsNotes)
+        let hoisted16 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted16, .needsNotes)
         let transcript = try await world.store.transcript(meta.id)
         XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["Usable."])
 
         await world.notes.setFinalizeError(nil)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
+        let hoisted17 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted17, .ready)
     }
 
     func testNoAPIKeyWaitsInNeedsNotes() async throws {
@@ -152,9 +170,12 @@ final class FinisherAndControllerTests: XCTestCase {
         ), duration: 1)
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(await world.notes.finalizeCalls, 0, "no key means no final pass attempted")
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .needsNotes)
-        XCTAssertEqual(try await world.store.transcript(meta.id).first?.text, "Silent.")
+        let hoisted18 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted18, 0, "no key means no final pass attempted")
+        let hoisted19 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted19, .needsNotes)
+        let hoisted20 = try await world.store.transcript(meta.id).first?.text
+        XCTAssertEqual(hoisted20, "Silent.")
     }
 
     func testKeepAudioKeepsSafetyFile() async throws {
@@ -168,7 +189,8 @@ final class FinisherAndControllerTests: XCTestCase {
         world.transcriber.script = [word("Audio.", 1, 2)]
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .ready)
+        let hoisted21 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted21, .ready)
         XCTAssertTrue(FileManager.default.fileExists(atPath: world.safetyURL(meta.id).path), "keepAudio keeps the safety file")
     }
 
@@ -183,8 +205,10 @@ final class FinisherAndControllerTests: XCTestCase {
         // No safety file written.
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).phase, .needsNotes)
-        XCTAssertEqual(try await world.store.transcript(meta.id).flatMap(\.words).map(\.text), ["First."])
+        let hoisted22 = try await world.store.load(meta.id).phase
+        XCTAssertEqual(hoisted22, .needsNotes)
+        let hoisted23 = try await world.store.transcript(meta.id).flatMap(\.words).map(\.text)
+        XCTAssertEqual(hoisted23, ["First."])
     }
 
     func testUserRenamedTitleSurvivesNotes() async throws {
@@ -198,7 +222,8 @@ final class FinisherAndControllerTests: XCTestCase {
         try await world.store.save(renamed)
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
-        XCTAssertEqual(try await world.store.load(meta.id).title, "My own title")
+        let hoisted24 = try await world.store.load(meta.id).title
+        XCTAssertEqual(hoisted24, "My own title")
     }
 
     // MARK: - AppController
@@ -234,7 +259,8 @@ final class FinisherAndControllerTests: XCTestCase {
         await controller.delete(id)
         XCTAssertNil(controller.live)
         XCTAssertFalse(FileManager.default.fileExists(atPath: world.deps.sessionDirectory(id).path))
-        XCTAssertEqual(try await world.store.list().count, 0)
+        let hoisted25 = try await world.store.list().count
+        XCTAssertEqual(hoisted25, 0)
         // A new session may start after deletion.
         try await controller.startSession()
         XCTAssertNotNil(controller.live)
@@ -254,7 +280,8 @@ final class FinisherAndControllerTests: XCTestCase {
         await second
         let id = live.meta.id
         await waitUntil("ready after double finish") { (try? await world.store.load(id).phase) == .ready }
-        XCTAssertEqual(await world.notes.finalizeCalls, 1)
+        let hoisted26 = await world.notes.finalizeCalls
+        XCTAssertEqual(hoisted26, 1)
         let transcript = try await world.store.transcript(id)
         XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["Once."])
     }
@@ -278,7 +305,8 @@ final class FinisherAndControllerTests: XCTestCase {
         let recovery = SessionRecoveryStore.load(from: world.deps.sessionDirectory(meta.id))
         XCTAssertTrue(recovery.userRenamedTitle)
         await detail.focus(on: 0)
-        XCTAssertEqual(try await world.store.load(meta.id).focusedSlot, 0)
+        let hoisted27 = try await world.store.load(meta.id).focusedSlot
+        XCTAssertEqual(hoisted27, 0)
     }
 
     func testRefreshRecoversRecordingCrashAtLaunch() async throws {

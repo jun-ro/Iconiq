@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import IconiqCore
 
+@MainActor
 final class LongSessionAndUnitTests: XCTestCase {
     /// Simulated 3-hour lecture through the full LiveSession pipeline with an
     /// in-memory store: 27,000 words and 1.08M speaker frames. Pipeline state
@@ -80,8 +81,10 @@ final class LongSessionAndUnitTests: XCTestCase {
         }
         XCTAssertEqual(live.segments.map(\.id), Array(0..<live.segments.count))
         XCTAssertTrue(live.segments.allSatisfy { $0.words.count <= 40 })
-        XCTAssertLessThanOrEqual(await live.pipeline.bufferedFrameCount, 6_000)
-        XCTAssertLessThanOrEqual(await live.pipeline.pendingWordCount, 40)
+        let hoisted1 = await live.pipeline.bufferedFrameCount
+        XCTAssertLessThanOrEqual(hoisted1, 6_000)
+        let hoisted2 = await live.pipeline.pendingWordCount
+        XCTAssertLessThanOrEqual(hoisted2, 40)
         XCTAssertLessThanOrEqual(live.bufferedAudioSampleCount, 480_000)
         XCTAssertLessThanOrEqual(live.recentSegmentCountForVoice, 2_000)
         XCTAssertEqual(live.elapsed, 10_790, accuracy: 0.05)
@@ -93,17 +96,24 @@ final class LongSessionAndUnitTests: XCTestCase {
 
     func testBoundedQueueDropsAndDelivers() async {
         let queue = BoundedQueue<Int>(capacity: 2)
-        XCTAssertTrue(await queue.enqueue(1))
-        XCTAssertTrue(await queue.enqueue(2))
-        XCTAssertFalse(await queue.enqueue(3))
-        XCTAssertEqual(await queue.droppedCount, 1)
-        XCTAssertEqual(await queue.dequeue(), 1)
-        XCTAssertEqual(await queue.dequeue(), 2)
+        let hoisted3 = await queue.enqueue(1)
+        XCTAssertTrue(hoisted3)
+        let hoisted4 = await queue.enqueue(2)
+        XCTAssertTrue(hoisted4)
+        let hoisted5 = await queue.enqueue(3)
+        XCTAssertFalse(hoisted5)
+        let hoisted6 = await queue.droppedCount
+        XCTAssertEqual(hoisted6, 1)
+        let hoisted7 = await queue.dequeue()
+        XCTAssertEqual(hoisted7, 1)
+        let hoisted8 = await queue.dequeue()
+        XCTAssertEqual(hoisted8, 2)
         // Waiting dequeue resolves on enqueue.
         let waiting = Task { await queue.dequeue() }
         await Task.yield()
         _ = await queue.enqueue(9)
-        XCTAssertEqual(await waiting.value, 9)
+        let hoisted9 = await waiting.value
+        XCTAssertEqual(hoisted9, 9)
         // Cancellation unblocks a waiting dequeue with nil.
         let cancelled = Task { await queue.dequeue() }
         await Task.yield()

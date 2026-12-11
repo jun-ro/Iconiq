@@ -71,10 +71,12 @@ struct World {
         self.finisher = SessionFinisher(deps: deps)
     }
 
+    @MainActor
     func makeController() -> AppController {
         AppController(deps: deps, finisher: finisher)
     }
 
+    @MainActor
     func makeLiveSession(meta: SessionMeta, cleanup: Bool = false, focus: Bool = true) -> LiveSession {
         LiveSession(deps: deps, meta: meta, cleanupEnabled: cleanup, speakerFocusEnabled: focus)
     }
@@ -101,7 +103,8 @@ struct World {
 
 extension XCTestCase {
     /// Polls with yields only: no real sleeps anywhere in these tests.
-    func waitUntil(_ description: String, _ condition: @escaping () async -> Bool) async {
+    @MainActor
+    func waitUntil(_ description: String, _ condition: @MainActor @escaping () async -> Bool) async {
         for _ in 0..<100_000 {
             if await condition() { return }
             await Task.yield()
