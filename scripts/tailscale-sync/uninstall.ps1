@@ -1,67 +1,46 @@
 <#
 .SYNOPSIS
-  Undoes scripts/tailscale-sync/setup.ps1 on this computer.
-
-  Removes the IconiqSync logon task, stops the local rclone WebDAV server, removes this
-  device's Tailscale Serve config, and deletes the protected runtime files (rclone copy and
-  saved password) under %LOCALAPPDATA%\IconiqSync.
-
-  Your synced lecture files themselves are NOT deleted.
-  Requires Windows PowerShell 5.1.
+  Undoes setup.ps1. Your lecture files stay where they are.
 #>
 [CmdletBinding()]
 param()
 $ErrorActionPreference = "Stop"
 
-$RuntimeDir = Join-Path $env:LOCALAPPDATA "IconiqSync"
-$RcloneExe  = Join-Path $RuntimeDir "rclone\rclone.exe"
-$TaskName   = "IconiqSync WebDAV"
+$RuntimeDir   = Join-Path $env:LOCALAPPDATA "IconiqSync"
+$RcloneExe    = Join-Path $RuntimeDir "rclone.exe"
+$ConfigPath   = Join-Path $RuntimeDir "config.json"
+$LauncherPath = Join-Path $RuntimeDir "run-rclone.ps1"
+$ShortcutPath = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\Iconiq Sync.lnk"
 
-$plan = @(
-    "Iconiq sync uninstall plan:",
-    "",
-    "  1. Stop the local rclone WebDAV server started by setup.",
-    "  2. Remove the '$TaskName' logon task.",
-    "  3. Remove Tailscale Serve settings from this device",
-    "     (this removes ALL 'tailscale serve' config on this computer, not just Iconiq's).",
-    "  4. Delete the runtime folder $RuntimeDir",
-    "     (the rclone copy we downloaded and the saved password).",
-    "",
-    "Your synced lecture files in the folder you chose during setup are NOT deleted.",
-    ""
-)
-$plan | ForEach-Object { Write-Host $_ }
-$confirm = Read-Host "Undo the setup? Type YES to continue"
-if ($confirm -ne "YES") { Write-Host "Cancelled. Nothing was changed."; exit 0 }
+if (-not (Test-Path -LiteralPath $RuntimeDir)) { Write-Host "Iconiq sync is not set up here."; exit 0 }
+$config = $null
+if (Test-Path -LiteralPath $ConfigPath) {
+    $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+}
 
-# 1. Stop our rclone process.
-Get-CimInstance Win32_Process -Filter "Name='rclone.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -eq $RcloneExe -or $_.CommandLine -match "serve webdav" } |
-    ForEach-Object {
-        Write-Host "Stopping rclone (pid $($_.ProcessId)) ..."
-        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+Write-Host "This will:"
+if ($config) { Write-Host "  - Stop sharing port $($config.HttpsPort) through Tailscale. Other Tailscale settings stay" }
+Write-Host "  - Stop the folder server and remove it from sign-in"
+Write-Host "  - Delete $RuntimeDir, including the saved password"
+if ($config) { Write-Host "Your lectures stay in $($config.Folder)" }
+if ((Read-Host "Type YES to continue") -cne "YES") { Write-Host "Cancelled. Nothing was changed."; exit 0 }
+
+if ($config -and (Get-Command tailscale -ErrorAction SilentlyContinue)) {
+    $ErrorActionPreference = "Continue"
+    & tailscale serve "--https=$($config.HttpsPort)" off 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Tailscale sharing was already off or could not be changed. Check with: tailscale serve status" -ForegroundColor Yellow
     }
-
-# 2. Remove the logon task.
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-    Write-Host "Removed logon task '$TaskName'."
-} else {
-    Write-Host "Logon task '$TaskName' was not present."
+    $ErrorActionPreference = "Stop"
 }
 
-# 3. Remove Serve config from this device.
-if (Get-Command tailscale -ErrorAction SilentlyContinue) {
-    & tailscale serve reset
-    if ($LASTEXITCODE -eq 0) { Write-Host "Tailscale Serve settings removed from this device." }
-    else { Write-Host "WARNING: 'tailscale serve reset' failed (exit $LASTEXITCODE). Remove Serve settings in the Tailscale admin console if needed." }
-}
-
-# 4. Delete only our runtime folder.
-if (Test-Path -LiteralPath $RuntimeDir) {
-    Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
-    Write-Host "Deleted $RuntimeDir"
-}
-
-Write-Host ""
-Write-Host "Done. Iconiq sync on this computer is off. Your lecture files were left where they were." -ForegroundColor Green
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($LauncherPath) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='rclone.exe'" |
+    Where-Object { $_.ExecutablePath -eq $RcloneExe } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $ShortcutPath) { Remove-Item -LiteralPath $ShortcutPath -Force }
+Start-Sleep -Seconds 1
+Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
+Write-Host "Done." -ForegroundColor Green

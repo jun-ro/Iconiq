@@ -1,18 +1,19 @@
 import Foundation
 import IconiqCore
 
-/// Refuses redirects to a different host. A same-host redirect is followed (some servers
-/// canonicalise a trailing slash); anything else is refused and the 3xx surfaces as an error.
-public final class WebDAVRedirectDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+/// Refuses redirects to a different host, port or scheme, because the request carries the password.
+/// A refused redirect surfaces as an error.
+public final class WebDAVRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public override init() { super.init() }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask,
                            willPerformHTTPRedirection response: HTTPURLResponse,
                            newRequest request: URLRequest,
                            completionHandler: @escaping (URLRequest?) -> Void) {
-        let originalHost = task.originalRequest?.url?.host()
-        let newHost = request.url?.host()
-        if let originalHost, let newHost, originalHost.caseInsensitiveCompare(newHost) == .orderedSame {
+        if let from = task.originalRequest?.url, let to = request.url,
+           from.scheme?.lowercased() == to.scheme?.lowercased(),
+           from.host()?.lowercased() == to.host()?.lowercased(),
+           from.port == to.port {
             completionHandler(request)
         } else {
             completionHandler(nil)

@@ -12,7 +12,7 @@ public typealias SyncDestinationFactory = @Sendable (SyncSettings) -> (any SyncD
 ///   sync, so renaming a lecture never moves its remote folder.
 /// - A local manifest (`size` + SHA-256 per file, in `UserDefaults`) means only new/changed files
 ///   upload, and a failed run resumes from the files that already made it.
-/// - `syncNow()` calls coalesce: one run at a time, concurrent callers await the same run.
+/// - `syncNow()` calls coalesce: one run at a time. A call during a run adds one more pass at the end.
 /// - Nothing is ever deleted remotely; there is no delete code path at all.
 public actor SyncManager: SyncManaging {
     private let sessionStore: any SessionStoring
@@ -26,6 +26,10 @@ public actor SyncManager: SyncManaging {
 
     private var currentStatus: SyncStatus
     private var runningTask: Task<Void, Never>?
+    /// Set when `syncNow` is called during a run, so a lecture that finished meanwhile is not missed.
+    private var runAgain = false
+    /// Media hashes by path. Valid while size and modification date stay the same.
+    private var mediaHashes: [String: MediaHash] = [:]
     private var statusContinuations: [UUID: AsyncStream<SyncStatus>.Continuation] = [:]
 
     private static let settingsKey = "sync.settings"
@@ -165,10 +169,16 @@ public actor SyncManager: SyncManaging {
 
     public func syncNow() async {
         if let runningTask {
-            _ = await runningTask.value
+            runAgain = true
+            await runningTask.value
             return
         }
-        let task = Task { await self.performSync() }
+        let task = Task {
+            repeat {
+                self.runAgain = false
+                await self.performSync()
+            } while self.runAgain
+        }
         runningTask = task
         await task.value
         if runningTask == task { runningTask = nil }
@@ -192,7 +202,7 @@ public actor SyncManager: SyncManaging {
             let meta = try await sessionStore.load(session)
             guard meta.phase != .recording else { return false }
             let plan = try await buildPlan(for: meta, settings: settings)
-            let manifest = loadManifest(sessionID: session, kind: settings.kind)
+            let manifest = loadManifest(sessionID: session, settings: settings)
             guard let manifest else { return false }
             return plan.files.allSatisfy { file in
                 manifest.entry(for: file.remotePath).map {
@@ -239,10 +249,11 @@ public actor SyncManager: SyncManaging {
         // Build the whole plan first (exports + hashes). Text/JSON first, stills, video last.
         var allFiles: [PlannedFile] = []
         var manifests: [UUID: SyncManifest] = [:]
-        do {
-            for meta in metas {
+        var skipped: SyncError?
+        for meta in metas {
+            do {
                 let plan = try await buildPlan(for: meta, settings: settings)
-                var manifest = loadManifest(sessionID: meta.id, kind: settings.kind)
+                var manifest = loadManifest(sessionID: meta.id, settings: settings)
                     ?? SyncManifest(folderName: plan.folderName)
                 manifest.folderName = plan.folderName
                 manifests[meta.id] = manifest
@@ -252,10 +263,10 @@ public actor SyncManager: SyncManaging {
                     } ?? true
                 }
                 allFiles.append(contentsOf: pending)
+            } catch {
+                // One unreadable lecture must not stop the others.
+                skipped = SyncSupport.mapError(error)
             }
-        } catch {
-            setStatus(.failed(SyncSupport.mapError(error)))
-            return
         }
 
         var done = 0
@@ -280,12 +291,16 @@ public actor SyncManager: SyncManaging {
                 manifest.record(SyncManifestEntry(remotePath: file.remotePath,
                                                   size: file.size, sha256Hex: file.sha256Hex))
                 manifests[file.sessionID] = manifest
-                saveManifest(manifest, sessionID: file.sessionID, kind: settings.kind)
+                saveManifest(manifest, sessionID: file.sessionID, settings: settings)
             }
             done += 1
             setStatus(.syncing(done: done, total: allFiles.count))
         }
 
+        if let skipped {
+            setStatus(.failed(skipped))
+            return
+        }
         let finishedAt = now()
         defaults.set(finishedAt, forKey: Self.lastSyncKey)
         setStatus(.idle(lastSync: finishedAt))
@@ -301,13 +316,30 @@ public actor SyncManager: SyncManaging {
         var sha256Hex: String
     }
 
+    private struct MediaHash {
+        var size: Int64
+        var modified: Date
+        var sha256Hex: String
+    }
+
+    /// Videos are large and `isSynced` runs often, so an unchanged file is hashed only once per launch.
+    private func mediaHash(of file: URL) throws -> MediaHash {
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        let modified = attributes[.modificationDate] as? Date ?? .distantPast
+        if let known = mediaHashes[file.path], known.size == size, known.modified == modified { return known }
+        let hash = MediaHash(size: size, modified: modified, sha256Hex: try SyncFileHash.sha256Hex(of: file))
+        mediaHashes[file.path] = hash
+        return hash
+    }
+
     private struct SessionPlan {
         var folderName: String
         var files: [PlannedFile]
     }
 
     private func buildPlan(for meta: SessionMeta, settings: SyncSettings) async throws -> SessionPlan {
-        let folderName = sessionFolderName(for: meta, kind: settings.kind)
+        let folderName = sessionFolderName(for: meta, settings: settings)
         let base = "\(settings.folderName)/\(folderName)"
         let sessionDir = exportsDirectory.appendingPathComponent(meta.id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
@@ -331,15 +363,16 @@ public actor SyncManager: SyncManaging {
 
         var files: [PlannedFile] = []
         func add(_ local: URL, _ remote: String) throws {
-            let size = Int64((try? local.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            let hash = try mediaHash(of: local)
             files.append(PlannedFile(sessionID: meta.id, localURL: local, remotePath: remote,
-                                     size: size, sha256Hex: try SyncFileHash.sha256Hex(of: local)))
+                                     size: hash.size, sha256Hex: hash.sha256Hex))
         }
         try add(transcriptURL, "\(base)/transcript.txt")
         try add(notesURL, "\(base)/notes.md")
         try add(sessionURL, "\(base)/session.json")
 
-        let mediaDir = try await sessionStore.mediaDirectory(meta.id)
+        // Resolve links on both sides: iOS reports the same folder as /var and /private/var.
+        let mediaDir = try await sessionStore.mediaDirectory(meta.id).resolvingSymlinksInPath()
         let stillExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif"]
         let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
         if let enumerator = FileManager.default.enumerator(at: mediaDir, includingPropertiesForKeys: [.isRegularFileKey]) {
@@ -347,8 +380,9 @@ public actor SyncManager: SyncManaging {
             var videos: [(URL, String)] = []
             for case let url as URL in enumerator {
                 let ext = url.pathExtension.lowercased()
-                let relative = url.path.replacingOccurrences(of: mediaDir.path.hasSuffix("/") ? mediaDir.path : mediaDir.path + "/", with: "")
-                if "media/\(relative)".contains("..") { continue }
+                let path = url.resolvingSymlinksInPath().path
+                guard path.hasPrefix(mediaDir.path + "/") else { continue }
+                let relative = String(path.dropFirst(mediaDir.path.count + 1))
                 if stillExtensions.contains(ext) {
                     stills.append((url, "media/\(relative)"))
                 } else if settings.includeVideos, videoExtensions.contains(ext) {
@@ -365,12 +399,12 @@ public actor SyncManager: SyncManaging {
 
     /// The remote folder name is fixed the first time a session syncs (persisted), so a later
     /// rename keeps uploading into the same folder.
-    private func sessionFolderName(for meta: SessionMeta, kind: SyncKind) -> String {
-        let key = "sync.folder.\(kind.rawValue).\(meta.id.uuidString)"
+    private func sessionFolderName(for meta: SessionMeta, settings: SyncSettings) -> String {
+        let key = "sync.folder.\(settings.kind.rawValue).\(meta.id.uuidString)"
         if let saved = defaults.string(forKey: key), !saved.isEmpty {
             return saved
         }
-        if let manifest = loadManifest(sessionID: meta.id, kind: kind) {
+        if let manifest = loadManifest(sessionID: meta.id, settings: settings) {
             defaults.set(manifest.folderName, forKey: key)
             return manifest.folderName
         }
@@ -389,18 +423,23 @@ public actor SyncManager: SyncManaging {
         return settings
     }
 
-    private func manifestKey(sessionID: UUID, kind: SyncKind) -> String {
-        "sync.manifest.\(kind.rawValue).\(sessionID.uuidString)"
+    /// Includes the server address: after a change of computer everything must upload again.
+    private func manifestKey(sessionID: UUID, settings: SyncSettings) -> String {
+        var target = settings.kind.rawValue
+        if settings.kind == .tailscale, let url = settings.serverURL {
+            target += "." + SyncFileHash.sha256Hex(data: Data(url.absoluteString.utf8)).prefix(12)
+        }
+        return "sync.manifest.\(target).\(sessionID.uuidString)"
     }
 
-    private func loadManifest(sessionID: UUID, kind: SyncKind) -> SyncManifest? {
-        guard let data = defaults.data(forKey: manifestKey(sessionID: sessionID, kind: kind)) else { return nil }
+    private func loadManifest(sessionID: UUID, settings: SyncSettings) -> SyncManifest? {
+        guard let data = defaults.data(forKey: manifestKey(sessionID: sessionID, settings: settings)) else { return nil }
         return try? JSONDecoder().decode(SyncManifest.self, from: data)
     }
 
-    private func saveManifest(_ manifest: SyncManifest, sessionID: UUID, kind: SyncKind) {
+    private func saveManifest(_ manifest: SyncManifest, sessionID: UUID, settings: SyncSettings) {
         if let data = try? JSONEncoder().encode(manifest) {
-            defaults.set(data, forKey: manifestKey(sessionID: sessionID, kind: kind))
+            defaults.set(data, forKey: manifestKey(sessionID: sessionID, settings: settings))
         }
     }
 

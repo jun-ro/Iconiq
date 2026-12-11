@@ -135,6 +135,41 @@ final class SyncManagerTests: XCTestCase {
         XCTAssertTrue(syncedNow)
     }
 
+    func testChangingComputerUploadsEverythingAgain() async throws {
+        let store = FakeSessionStore()
+        let meta = makeMeta()
+        try store.addSession(meta, segments: makeSegments(), notes: makeNotes())
+        let dest = FakeDestination()
+        let (manager, _) = try await makeManager(store: store, destination: dest, network: FakeNetwork(wifi: true))
+        await manager.syncNow()
+        XCTAssertEqual(dest.uploadedPaths().count, 3)
+
+        try await manager.save(SyncSettings(kind: .tailscale, serverURL: URL(string: "https://other.tailnet.ts.net"),
+                                            username: "iconiq", wifiOnly: false), password: nil)
+        let syncedBefore = await manager.isSynced(meta.id)
+        XCTAssertFalse(syncedBefore)
+        await manager.syncNow()
+        XCTAssertEqual(dest.uploadedPaths().count, 6)
+    }
+
+    func testLectureFinishedDuringASyncIsIncluded() async throws {
+        let store = FakeSessionStore()
+        try store.addSession(makeMeta(title: "First"), segments: makeSegments(), notes: makeNotes())
+        let dest = FakeDestination()
+        dest.gateOpen = false
+        let (manager, _) = try await makeManager(store: store, destination: dest, network: FakeNetwork(wifi: true))
+        async let first: Void = manager.syncNow()
+        while dest.maxConcurrent == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let second = makeMeta(title: "Second")
+        try store.addSession(second, segments: makeSegments(), notes: makeNotes())
+        async let again: Void = manager.syncNow()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        dest.releaseGate()
+        _ = await (first, again)
+        let synced = await manager.isSynced(second.id)
+        XCTAssertTrue(synced)
+    }
+
     func testRenameKeepsSameRemoteFolder() async throws {
         let store = FakeSessionStore()
         var meta = makeMeta(title: "Original Title")

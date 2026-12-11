@@ -131,6 +131,11 @@ final class WebDAVDestinationTests: XCTestCase {
         XCTAssertTrue(urlString.contains("%3F"), urlString)
     }
 
+    func testURLSessionCanCallTheRedirectGuard() {
+        // The guard only runs if the session sees it as a task delegate.
+        XCTAssertTrue((WebDAVRedirectDelegate() as Any) is URLSessionTaskDelegate)
+    }
+
     func testRedirectToAnotherHostIsRefused() {
         let delegate = WebDAVRedirectDelegate()
         let session = stubSession(delegate: delegate)

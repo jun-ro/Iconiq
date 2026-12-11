@@ -13,22 +13,19 @@ End result: lectures appear as readable folders on your computer — `transcript
    and leave it turned on.
 2. On your iPhone, install the Tailscale app, sign in to the **same** account, and
    turn its VPN switch on.
-3. On your computer, open Windows PowerShell and go to this repo's
-   `scripts/tailscale-sync` folder, then run:
+3. In the [Tailscale DNS settings](https://login.tailscale.com/admin/dns), turn on **MagicDNS** and
+   **HTTPS Certificates**. The setup script tells you if this is still off.
+4. On your computer, open Windows PowerShell in this repository's `scripts/tailscale-sync` folder and run:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1
    ```
 
-   The script asks which folder to sync into, shows everything it will do, and waits
-   for you to type `YES`. It downloads rclone from its official site, checks the
-   download's checksum, creates a strong password for you, and starts the server
-   only on this computer (never on your home network). It then shares that local
-   server **only to your own Tailscale devices** over HTTPS — never to the public
-   internet. Running it again later is safe.
-4. At the end it prints an address, a username, and a password **once**. Copy them.
-5. In Iconiq → Settings → Sync → Computer, enter that address, username, and
-   password. Tap **Test** — it should say it worked.
+   It shows what it will do and changes nothing until you type `YES`. It needs no administrator rights.
+   The folder is shared only with your own Tailscale devices, never with the public internet, and other
+   Tailscale settings stay as they are.
+5. At the end it prints an address, a username and a password. In Iconiq, open Settings, Sync, Tailscale
+   and enter them. Tap **Test**.
 
 After that, syncing happens by itself when a lecture finishes and when you open the
 app (on Wi-Fi, if you left that setting on). Keep the computer on, signed in, and
@@ -42,15 +39,10 @@ files stay where they are.
 Nothing to install on a computer. Iconiq creates one folder in your Drive called
 `Iconiq` and puts one folder per lecture inside it.
 
-1. Iconiq needs **your own** Google client ID. `SyncSettings` has no field for one,
-   so you set it through a separate step: in the app's sync settings, enter your
-   iOS OAuth client ID where the app asks for "your Google client ID"
-   (programmatically: `SyncManager.setGoogleClientID(_:)`). The maintainer does not
-   ship one — you create it once, free, in the
-   [Google Cloud Console](https://console.cloud.google.com): create a project, enable
-   the Google Drive API, create an OAuth client ID of type **iOS**, and paste that
-   client ID into Iconiq. (Later, add the reversed-client-ID scheme to your app's
-   URL schemes — the sign-in screen expects `com.googleusercontent.apps.<your-id-part>`.)
+1. Iconiq needs **your own** Google client ID, which is free. In the
+   [Google Cloud Console](https://console.cloud.google.com) create a project, enable the Google Drive API, and
+   create an OAuth client ID of type **iOS**. Use the app's bundle ID, which your sideloading tool may have
+   changed. Paste the client ID into Iconiq's sync settings.
 2. In Iconiq → Settings → Sync → Google Drive, tap **Connect Google Drive** and
    sign in in the system browser sheet. Approve access to files Iconiq creates.
    That is the only permission it asks for.
