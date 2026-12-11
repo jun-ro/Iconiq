@@ -3,8 +3,10 @@ import IconiqCore
 import IconiqUI
 
 /// Launch arguments the app understands. `--demo <name>` picks a demo screen for screenshots.
+/// `--media-check` makes a test video instead of opening the app; it works in the simulator only.
 struct LaunchOptions: Sendable {
     var demo: DemoScreen?
+    var mediaCheck = false
 
     static func parse(arguments: [String]) -> LaunchOptions {
         var options = LaunchOptions()
@@ -12,6 +14,8 @@ struct LaunchOptions: Sendable {
         while let argument = iterator.next() {
             if argument == "--demo", let name = iterator.next() {
                 options.demo = DemoScreen(rawValue: name)
+            } else if argument == "--media-check" {
+                options.mediaCheck = true
             }
         }
         return options
@@ -24,10 +28,19 @@ struct IconiqApp: App {
     @State private var demo: DemoApp?
     @State private var controller: AppController?
     private let backgroundTime = BackgroundTime()
+    private let mediaCheck: Bool
 
     init() {
         let options = LaunchOptions.parse(arguments: ProcessInfo.processInfo.arguments)
-        if let screen = options.demo {
+        #if targetEnvironment(simulator)
+        mediaCheck = options.mediaCheck
+        #else
+        mediaCheck = false
+        #endif
+        if mediaCheck {
+            _demo = State(initialValue: nil)
+            _controller = State(initialValue: nil)
+        } else if let screen = options.demo {
             _demo = State(initialValue: DemoApp(screen: screen))
             _controller = State(initialValue: nil)
         } else {
@@ -42,6 +55,10 @@ struct IconiqApp: App {
                 IconiqRootView(app: demo)
             } else if let controller {
                 IconiqRootView(app: controller)
+            } else {
+                #if targetEnvironment(simulator)
+                MediaCheckView()
+                #endif
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
