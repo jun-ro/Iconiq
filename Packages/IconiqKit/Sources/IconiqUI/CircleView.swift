@@ -22,7 +22,7 @@ struct CircleView: View {
             ctx.fill(Path(ellipseIn: CGRect(x: cx - radius * 1.35, y: cy - radius * 1.35, width: radius * 2.7, height: radius * 2.7)),
                      with: .radialGradient(glow, center: CGPoint(x: cx, y: cy), startRadius: radius * 0.8, endRadius: radius * 1.35))
 
-            ctx.clip(Path(ellipseIn: CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)))
+            ctx.clip(to: Path(ellipseIn: CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)))
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(IQ.discFill))
 
             let palette: [(Double, Double, Double)] = hot
