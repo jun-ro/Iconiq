@@ -47,9 +47,9 @@ final class ProviderTests: XCTestCase {
         XCTAssertEqual(savedSettings, settings)
         hasKey = await store.hasKey()
         XCTAssertTrue(hasKey)
-        XCTAssertEqual(try secrets.read(ProviderStore.secretName), "secret-key-123")
+        XCTAssertEqual(try secrets.read(ProviderStore.secretName(for: settings)), "secret-key-123")
         // The key itself is not in UserDefaults.
-        XCTAssertNil(suite.string(forKey: ProviderStore.secretName))
+        XCTAssertNil(suite.string(forKey: ProviderStore.secretName(for: settings)))
         XCTAssertNil(suite.string(forKey: "secret-key-123"))
 
         // key == nil keeps the saved key.
@@ -62,6 +62,20 @@ final class ProviderTests: XCTestCase {
         XCTAssertFalse(hasKey)
         let settingsAfterRemove = await store.settings()
         XCTAssertEqual(settingsAfterRemove, settings)
+    }
+
+    func testEachProviderKeepsItsOwnKey() async throws {
+        let store = ProviderStore(defaults: makeSuite(), secrets: MemorySecretStore())
+        try await store.save(ProviderPresets.defaultSettings, key: "go-key")
+
+        let openRouter = ProviderPresets.preset(for: .openRouter).settings()
+        try await store.save(openRouter, key: nil)
+        let hasOpenRouterKey = await store.hasKey()
+        XCTAssertFalse(hasOpenRouterKey, "the Go key must not be used for OpenRouter")
+        XCTAssertNil(try store.apiKey(for: openRouter))
+
+        try await store.save(ProviderPresets.defaultSettings, key: nil)
+        XCTAssertEqual(try store.apiKey(for: ProviderPresets.defaultSettings), "go-key")
     }
 
     func testSaveValidatesSchemeModelAndKey() async {
@@ -83,6 +97,8 @@ final class ProviderTests: XCTestCase {
         XCTAssertEqual(ProviderStore.isLocalOrPrivate(host: "172.16.0.9"), true)
         XCTAssertEqual(ProviderStore.isLocalOrPrivate(host: "172.32.0.9"), false)
         XCTAssertEqual(ProviderStore.isLocalOrPrivate(host: "mac.local"), true)
+        XCTAssertEqual(ProviderStore.isLocalOrPrivate(host: "fd12:3456::1"), true)
+        XCTAssertEqual(ProviderStore.isLocalOrPrivate(host: "fd.example.com"), false)
     }
 
     private func assertThrowsStoreError(

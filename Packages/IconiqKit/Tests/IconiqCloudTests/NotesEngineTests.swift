@@ -17,6 +17,7 @@ final class FakeClock: NotesClock, @unchecked Sendable {
     }
 
     func now() -> Date { lock.withLock { current } }
+    var sleepCount: Int { lock.withLock { sleeps.count } }
 
     func advance(by seconds: TimeInterval) {
         let due: [CheckedContinuation<Void, Error>]
@@ -294,6 +295,113 @@ final class NotesEngineTests: XCTestCase {
         network.emit(true)
         await assertWaitTrue( { collector.notes.last?.title == "Online" })
         XCTAssertEqual(llm.requestCount, 2)
+    }
+
+    func testOfflineFailureRetriesOnTimerWhenNetworkNeverDropped() async {
+        let llm = FakeLLM(replies: [.failure(.offline), .success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"Online\"}"]))])
+        let clock = FakeClock()
+        let engine = NotesEngine(llm: llm, clock: clock, network: FakeNetwork(), config: config(interval: 0))
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+
+        await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
+        await assertWaitTrue( { clock.sleepCount == 1 })
+        clock.advance(by: 61)
+        await assertWaitTrue( { collector.notes.last?.title == "Online" }, "a timeout must not wait for a network change")
+    }
+
+    func testNoTimerSpinsWhileOffline() async {
+        let llm = FakeLLM(replies: [.failure(.server(status: 500))])
+        let clock = FakeClock()
+        let network = FakeNetwork()
+        let engine = NotesEngine(llm: llm, clock: clock, network: network, config: config(interval: 0))
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+
+        await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
+        await assertWaitTrue( { clock.sleepCount == 1 })
+        network.emit(false)
+        await assertWaitTrue( { collector.containsStatus { $0 == .waitingForNetwork } })
+        clock.advance(by: 61)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(clock.sleepCount, 1, "no timer while the network is down")
+        XCTAssertEqual(llm.requestCount, 1)
+    }
+
+    func testPendingWordsAreSentWhenTheIntervalEndsWithoutNewSpeech() async {
+        let llm = FakeLLM(replies: [.success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"One\"}"])), .success(patchJSON(baseRevision: 1, ops: ["{\"op\":\"setTitle\",\"text\":\"Two\"}"]))])
+        let clock = FakeClock()
+        let engine = NotesEngine(llm: llm, clock: clock, config: config())
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+
+        await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
+        await assertWaitTrue( { collector.notes.last?.title == "One" })
+        await engine.add([segment(1, words: ["c", "d"])], focusedSlot: nil)
+        await assertWaitTrue( { clock.sleepCount == 1 })
+        clock.advance(by: 121)
+        await assertWaitTrue( { collector.notes.last?.title == "Two" })
+    }
+
+    func testProviderChangeResumesAfterUnauthorized() async {
+        let llm = FakeLLM(replies: [.failure(.unauthorized), .success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"Fixed\"}"]))])
+        let engine = NotesEngine(llm: llm, clock: FakeClock(), config: config(interval: 0))
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+
+        await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
+        await assertWaitTrue( { collector.containsStatus { $0 == .failed(.unauthorized) } })
+        // The status goes out just before the pass ends.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await engine.providerChanged()
+        await assertWaitTrue( { collector.notes.last?.title == "Fixed" })
+    }
+
+    func testStartingANewSessionDropsTheOldPass() async {
+        let llm = FakeLLM(replies: [.success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"Old\"}"]))])
+        llm.delayNanoseconds = 300_000_000
+        let engine = NotesEngine(llm: llm, clock: FakeClock(), config: config(interval: 0))
+        _ = await startEngine(engine, collector: EventCollector())
+        await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
+        await assertWaitTrue( { llm.requestCount == 1 })
+
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(collector.notes.allSatisfy { $0.title.isEmpty }, "\(collector.notes)")
+    }
+
+    func testFinalizingAnOldSessionLeavesTheLiveOneAlone() async throws {
+        let llm = FakeLLM(replies: [.success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"Old\"}"]))])
+        let engine = NotesEngine(llm: llm, clock: FakeClock(autoAdvance: true), config: config(minWords: 100))
+        let collector = EventCollector()
+        _ = await startEngine(engine, collector: collector)
+
+        let notes = try await engine.finalize(session: UUID(), transcript: [segment(0, words: ["a", "b"])], focusedSlot: nil)
+        XCTAssertEqual(notes.title, "Old")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(collector.notes.allSatisfy { $0.title.isEmpty }, "\(collector.notes)")
+    }
+
+    func testFinalizeTellsTheModelWhyItsPatchWasRejected() async throws {
+        let llm = FakeLLM(replies: [.success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"removeBullet\",\"id\":\"ghost\"}"])), .success(patchJSON(baseRevision: 0, ops: ["{\"op\":\"setTitle\",\"text\":\"Done\",\"section\":null,\"id\":null,\"sources\":null}"]))])
+        let engine = NotesEngine(llm: llm, clock: FakeClock(autoAdvance: true))
+        let notes = try await engine.finalize(session: UUID(), transcript: [segment(0, words: ["a", "b"])], focusedSlot: nil)
+        XCTAssertEqual(notes.title, "Done")
+        XCTAssertTrue(llm.allRequests[1].user.contains("ghost"))
+    }
+
+    func testFinalizeGivesUpOnALongRateLimit() async {
+        let llm = FakeLLM(replies: [.failure(.rateLimited(retryAfter: 3_600))])
+        let clock = FakeClock(autoAdvance: true)
+        let engine = NotesEngine(llm: llm, clock: clock)
+        do {
+            _ = try await engine.finalize(session: UUID(), transcript: [segment(0, words: ["a", "b"])], focusedSlot: nil)
+            XCTFail("expected throw")
+        } catch {
+            XCTAssertEqual(error as? LLMError, .rateLimited(retryAfter: 3_600))
+        }
+        XCTAssertEqual(clock.sleepCount, 0)
     }
 
     func testRefusalAdvancesWatermarkSoLectureIsNotWedged() async {

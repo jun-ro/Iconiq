@@ -13,7 +13,15 @@ public enum ProviderStoreError: Error, Equatable, Sendable {
 /// Go default so the app works (keyless, showing as off) out of the box.
 public final class ProviderStore: @unchecked Sendable, ProviderConfiguring {
     public static let settingsKey = "iconiq.provider.settings"
-    public static let secretName = "provider-api-key"
+    private static let secretPrefix = "provider-api-key"
+
+    /// Each server has its own key, so changing provider never sends one
+    /// provider's key to another.
+    public static func secretName(for settings: ProviderSettings) -> String {
+        let host = settings.baseURL.host?.lowercased() ?? "unknown"
+        let port = settings.baseURL.port.map { ":\($0)" } ?? ""
+        return "\(secretPrefix).\(host)\(port)"
+    }
 
     private let defaults: UserDefaults
     private let secrets: any SecretStoring
@@ -34,15 +42,16 @@ public final class ProviderStore: @unchecked Sendable, ProviderConfiguring {
     }
 
     public func hasKey() async -> Bool {
-        (try? secrets.read(Self.secretName)) != nil
+        guard let settings = await settings() else { return false }
+        return ((try? apiKey(for: settings)) ?? nil) != nil
     }
 
     /// Reads the key for `LLMClient`. Synchronous-internal helper; the
     /// protocol has no key getter on purpose (keys should not go through
     /// a general settings API), so the client asks the store directly
     /// when it has one.
-    public func apiKey() throws -> String? {
-        let key = try secrets.read(Self.secretName)?
+    public func apiKey(for settings: ProviderSettings) throws -> String? {
+        let key = try secrets.read(Self.secretName(for: settings))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (key?.isEmpty == false) ? key : nil
     }
@@ -61,12 +70,13 @@ public final class ProviderStore: @unchecked Sendable, ProviderConfiguring {
         let clean = ProviderSettings(preset: settings.preset, baseURL: settings.baseURL, model: model)
         defaults.set(try JSONEncoder().encode(clean), forKey: Self.settingsKey)
         if let trimmedKey {
-            try secrets.write(trimmedKey, for: Self.secretName)
+            try secrets.write(trimmedKey, for: Self.secretName(for: clean))
         }
     }
 
     public func removeKey() async throws {
-        try secrets.write(nil, for: Self.secretName)
+        guard let settings = await settings() else { return }
+        try secrets.write(nil, for: Self.secretName(for: settings))
     }
 
     /// HTTPS only, except the custom preset may use HTTP to localhost or
@@ -92,6 +102,8 @@ public final class ProviderStore: @unchecked Sendable, ProviderConfiguring {
         let parts = lowered.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4, parts.allSatisfy({ Int($0) != nil }) else {
             // IPv6 unique-local (fc00::/7) and link-local (fe80::/10).
+            // Only an address has a colon; "fd.example.com" is a public name.
+            guard lowered.contains(":") else { return false }
             return lowered.hasPrefix("fc") || lowered.hasPrefix("fd") || lowered.hasPrefix("fe8")
                 || lowered.hasPrefix("fe9") || lowered.hasPrefix("fea") || lowered.hasPrefix("feb")
         }

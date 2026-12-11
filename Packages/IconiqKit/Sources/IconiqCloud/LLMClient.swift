@@ -1,7 +1,7 @@
 import Foundation
 import IconiqCore
 
-/// Refuses redirects to a different host. Sessions handed in from outside
+/// Refuses redirects to a different host or away from HTTPS. Sessions handed in from outside
 /// cannot take this delegate, so `LLMClient` also checks the final URL of
 /// every response against the request URL.
 final class RedirectGuardDelegate: NSObject, URLSessionTaskDelegate {
@@ -11,9 +11,10 @@ final class RedirectGuardDelegate: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let from = task.currentRequest?.url?.host,
-              let to = request.url?.host,
-              from.lowercased() == to.lowercased()
+        guard let from = task.currentRequest?.url, let fromHost = from.host,
+              let to = request.url, let toHost = to.host,
+              fromHost.lowercased() == toHost.lowercased(),
+              from.scheme?.lowercased() != "https" || to.scheme?.lowercased() == "https"
         else {
             completionHandler(nil)
             return
@@ -56,7 +57,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         self.now = now
     }
 
-    public static func makeSession(timeout: TimeInterval = 60) -> URLSession {
+    public static func makeSession(timeout: TimeInterval = 120) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.httpCookieStorage = nil
@@ -74,11 +75,32 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         guard (try? ProviderStore.validate(settings)) != nil else {
             throw LLMError.refused("The provider address is not a secure HTTPS address.")
         }
-        guard let key = currentKey() else {
+        guard let key = currentKey(for: settings) else {
             throw LLMError.notConfigured
         }
 
         let supportsSchema = await schemaSupport(for: request, settings: settings)
+        let (data, http) = try await send(request, settings: settings, key: key, supportsSchema: supportsSchema)
+        // A model can be listed as supporting schemas and still reject this
+        // one. The prompt form works everywhere, so use it from now on.
+        if supportsSchema, http.statusCode == 400 {
+            lock.withLock { schemaSupportCache[Self.cacheKey(settings, settings.model)] = false }
+            let (retryData, retryHTTP) = try await send(request, settings: settings, key: key, supportsSchema: false)
+            return try content(data: retryData, http: retryHTTP)
+        }
+        return try content(data: data, http: http)
+    }
+
+    private func content(data: Data, http: HTTPURLResponse) throws -> String {
+        if http.statusCode != 200 {
+            throw Self.mapStatus(http, data: data, now: now())
+        }
+        return try Self.extractContent(data: data)
+    }
+
+    private func send(
+        _ request: LLMRequest, settings: ProviderSettings, key: String, supportsSchema: Bool
+    ) async throws -> (Data, HTTPURLResponse) {
         var urlRequest = URLRequest(url: Self.endpoint(settings.baseURL, "chat/completions"))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -128,10 +150,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
             throw LLMError.invalidResponse
         }
         try checkRedirectStatus(http, requestURL: urlRequest.url)
-        if http.statusCode != 200 {
-            throw Self.mapStatus(http, data: data, now: now())
-        }
-        return try Self.extractContent(data: data)
+        return (data, http)
     }
 
     // MARK: - models
@@ -145,7 +164,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         urlRequest.httpMethod = "GET"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         urlRequest.setValue("Iconiq/\(version)", forHTTPHeaderField: "User-Agent")
-        if let key = currentKey() {
+        if let key = currentKey(for: settings) {
             urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await perform(urlRequest)
@@ -160,7 +179,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         let models = Self.parseModels(data: data)
         lock.withLock {
             for model in models {
-                schemaSupportCache[model.id] = model.supportsJSONSchema
+                schemaSupportCache[Self.cacheKey(settings, model.id)] = model.supportsJSONSchema
             }
         }
         return models
@@ -181,32 +200,41 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
 
     // MARK: - internals
 
-    private func currentKey() -> String? {
-        do { return try resolveKey() } catch { return nil }
+    private static func cacheKey(_ settings: ProviderSettings, _ model: String) -> String {
+        "\(settings.baseURL.absoluteString) \(model)"
     }
 
-    private func resolveKey() throws -> String? {
+    private func currentKey(for settings: ProviderSettings) -> String? {
+        do { return try resolveKey(for: settings) } catch { return nil }
+    }
+
+    private func resolveKey(for settings: ProviderSettings) throws -> String? {
         if let secrets {
-            let key = try secrets.read(ProviderStore.secretName)?
+            let key = try secrets.read(ProviderStore.secretName(for: settings))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return (key?.isEmpty == false) ? key : nil
         }
         if let store = provider as? ProviderStore {
-            return try store.apiKey()
+            return try store.apiKey(for: settings)
         }
         return nil
     }
 
     private func schemaSupport(for request: LLMRequest, settings: ProviderSettings) async -> Bool {
         guard request.jsonSchema != nil else { return false }
-        let modelID = settings.model
-        if let cached = lock.withLock({ schemaSupportCache[modelID] }) {
+        let cacheKey = Self.cacheKey(settings, settings.model)
+        if let cached = lock.withLock({ schemaSupportCache[cacheKey] }) {
             return cached
         }
         // Best effort: if the list cannot be fetched, fall back to putting
         // the schema in the prompt, which every model can follow.
-        _ = try? await models()
-        return lock.withLock({ schemaSupportCache[modelID] ?? false })
+        // A model missing from a list we did get is remembered as "no".
+        let listed = (try? await models()) != nil
+        return lock.withLock { () -> Bool in
+            if let known = schemaSupportCache[cacheKey] { return known }
+            if listed { schemaSupportCache[cacheKey] = false }
+            return false
+        }
     }
 
     private func perform(_ urlRequest: URLRequest) async throws -> (Data, URLResponse) {

@@ -12,6 +12,16 @@ public enum NotesPrompts {
     current notes and new transcript lines, and you reply with one small \
     JSON patch that updates the notes. Rules:
     - Return only the JSON object. No prose, no markdown.
+    - "ops" is a list of changes, applied in order. Each one has "op" and \
+    these fields; set the others to null:
+      setTitle: "text" is the lecture title.
+      appendSection: "id" is a new short id such as "s3", "text" is its title.
+      appendBullet: "section" is a section id, "id" is a new short id such as \
+    "b12", "text" is the bullet, "sources" is a list of segment ids.
+      replaceBullet: "id" is an existing bullet, "text" is the new text, \
+    "sources" is the new list, or null to keep the old one.
+      removeBullet: "id" is an existing bullet.
+    - If nothing new is worth noting, return an empty "ops" list.
     - Every bullet is one fact, definition or example in at most two \
     sentences, and must cite the transcript segment ids that support it \
     in its "sources" list. Never invent names, dates, numbers or claims \
@@ -29,14 +39,15 @@ public enum NotesPrompts {
     """
 
     /// JSON Schema for `NotePatch`, sent as `response_format` only to
-    /// models known to support structured output.
+    /// models known to support structured output. Strict mode needs every
+    /// property listed as required, so unused fields are null.
     public static let patchJSONSchema = """
     {"type":"object","additionalProperties":false,"required":["baseRevision","ops"],\
     "properties":{"baseRevision":{"type":"integer"},"ops":{"type":"array","items":\
-    {"type":"object","additionalProperties":false,"required":["op"],\
+    {"type":"object","additionalProperties":false,"required":["op","section","id","text","sources"],\
     "properties":{"op":{"type":"string","enum":["setTitle","appendSection","appendBullet","replaceBullet","removeBullet"]},\
-    "section":{"type":"string"},"id":{"type":"string"},"text":{"type":"string"},\
-    "sources":{"type":"array","items":{"type":"integer"}}}}}}}
+    "section":{"type":["string","null"]},"id":{"type":["string","null"]},"text":{"type":["string","null"]},\
+    "sources":{"type":["array","null"],"items":{"type":"integer"}}}}}}}
     """
 
     /// One transcript segment as a prompt line: `[segmentID] [mm:ss] text`.
@@ -69,7 +80,8 @@ public enum NotesPrompts {
         deltaLines: [String],
         skippedEarlier: Bool,
         isFinalPass: Bool,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        rejection: String? = nil
     ) -> String {
         var parts: [String] = []
         if !vocabulary.isEmpty {
@@ -85,6 +97,9 @@ public enum NotesPrompts {
         }
         transcript += "\n" + deltaLines.joined(separator: "\n")
         parts.append(transcript)
+        if let rejection {
+            parts.append("Your last patch was rejected: \(rejection). Send a corrected patch.")
+        }
         parts.append("Reply with one JSON patch object with baseRevision \(notes.revision).")
         return parts.joined(separator: "\n\n")
     }

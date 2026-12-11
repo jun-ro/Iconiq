@@ -93,6 +93,27 @@ final class LLMClientTests: XCTestCase {
         XCTAssertTrue((messages?.last?["content"] as? String ?? "").contains("JSON Schema"))
     }
 
+    func testRejectedSchemaFallsBackToPromptAndIsRemembered() async throws {
+        let modelsBody = """
+        {"data":[{"id":"deepseek-v4.1-flash","capabilities":{"structured_output":true}}]}
+        """
+        StubURLProtocol.install(.respond { urlRequest in
+            if urlRequest.url?.path.contains("/models") == true {
+                return (200, Data(modelsBody.utf8), [:])
+            }
+            // Bodies arrive as streams; the stub has already recorded this one.
+            let body = StubURLProtocol.requests.last?.httpBody ?? Data()
+            if String(data: body, encoding: .utf8)?.contains("response_format") == true {
+                return (400, Data("{\"error\":{\"message\":\"unsupported schema\"}}".utf8), [:])
+            }
+            return (200, Self.chatBody(content: "{}"), [:])
+        })
+        let client = try goClient()
+        _ = try await client.complete(request(schema: "{\"type\":\"object\"}"))
+        _ = try await client.complete(request(schema: "{\"type\":\"object\"}"))
+        XCTAssertEqual(StubURLProtocol.requestCount, 4, "models, rejected schema, prompt form, prompt form")
+    }
+
     func testErrorMapping() async throws {
         let client = try goClient()
 

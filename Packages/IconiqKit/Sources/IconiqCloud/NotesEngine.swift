@@ -64,7 +64,15 @@ public struct NotesEngineConfig: Sendable {
     public var maxFinalizeAttempts: Int
     public var backoffBaseSeconds: TimeInterval
     public var backoffCapSeconds: TimeInterval
+    /// Wait between finalize attempts, times the attempt number. Short,
+    /// because the user is watching the session finish.
+    public var finalizeBackoffSeconds: TimeInterval
+    /// A longer `Retry-After` than this ends finalize with an error the user
+    /// can act on, instead of a silent wait.
+    public var maxFinalizeWaitSeconds: TimeInterval
+    /// Reasoning models spend part of this before they write the patch.
     public var maxOutputTokens: Int
+    public var finalizeMaxOutputTokens: Int
 
     public init(
         minNewWords: Int = 40,
@@ -74,7 +82,10 @@ public struct NotesEngineConfig: Sendable {
         maxFinalizeAttempts: Int = 3,
         backoffBaseSeconds: TimeInterval = 60,
         backoffCapSeconds: TimeInterval = 300,
-        maxOutputTokens: Int = 1_024
+        finalizeBackoffSeconds: TimeInterval = 5,
+        maxFinalizeWaitSeconds: TimeInterval = 60,
+        maxOutputTokens: Int = 4_096,
+        finalizeMaxOutputTokens: Int = 8_192
     ) {
         self.minNewWords = minNewWords
         self.minIntervalSeconds = minIntervalSeconds
@@ -83,7 +94,10 @@ public struct NotesEngineConfig: Sendable {
         self.maxFinalizeAttempts = maxFinalizeAttempts
         self.backoffBaseSeconds = backoffBaseSeconds
         self.backoffCapSeconds = backoffCapSeconds
+        self.finalizeBackoffSeconds = finalizeBackoffSeconds
+        self.maxFinalizeWaitSeconds = maxFinalizeWaitSeconds
         self.maxOutputTokens = maxOutputTokens
+        self.finalizeMaxOutputTokens = finalizeMaxOutputTokens
     }
 }
 
@@ -99,7 +113,7 @@ public struct NotesEngineConfig: Sendable {
 /// already in flight keeps the focus it started with); backoff is
 /// `backoffBaseSeconds` times consecutive failures capped at
 /// `backoffCapSeconds`, honouring `Retry-After`; a 401 stops live passes
-/// (`halted`) until `start` is called again; offline failures report
+/// (`halted`) until `start` or `providerChanged` is called; offline failures report
 /// `waitingForNetwork`, and a `NetworkMonitoring` reconnect retries at
 /// once. Segments arriving during a request stay buffered: a pass only
 /// covers the snapshot it sent. A provider refusal counts its delta as
@@ -128,10 +142,13 @@ public actor NotesEngine: NotesWriting {
     private var nextAttemptAt: Date?
     private var halted = false
     private var isRunning = false
-    private var isFinalizing = false
+    private var finalizeCount = 0
+    private var isFinalizing: Bool { finalizeCount > 0 }
     private var liveTask: Task<Void, Never>?
     private var wakeTask: Task<Void, Never>?
-    private var wakeScheduled = false
+    private var wakeAt: Date?
+    private var wakeToken = 0
+    private var lastFailureWasOffline = false
     private var connected = true
     private var monitorStarted = false
 
@@ -152,6 +169,12 @@ public actor NotesEngine: NotesWriting {
     // MARK: - NotesWriting
 
     public func start(session: UUID, notes: LectureNotes?) async -> AsyncStream<NotesEvent> {
+        // A pass for the previous session must not write into this one.
+        if let task = liveTask {
+            task.cancel()
+            await task.value
+        }
+        cancelWake()
         continuation?.finish()
         let (stream, newContinuation) = AsyncStream<NotesEvent>.makeStream(bufferingPolicy: .unbounded)
         continuation = newContinuation
@@ -163,6 +186,7 @@ public actor NotesEngine: NotesWriting {
         lastPassAt = nil
         consecutiveFailures = 0
         nextAttemptAt = nil
+        lastFailureWasOffline = false
         halted = false
         started = true
 
@@ -192,7 +216,24 @@ public actor NotesEngine: NotesWriting {
         ensureLiveDrive()
     }
 
+    /// Call after the user saves a new key, model or provider, so live notes
+    /// resume without restarting the session.
+    public func providerChanged() {
+        halted = false
+        consecutiveFailures = 0
+        nextAttemptAt = nil
+        guard started else { return }
+        emit(.status(.idle))
+        ensureLiveDrive()
+    }
+
     public func finalize(session: UUID, transcript: [TranscriptSegment], focusedSlot: Int?) async throws -> LectureNotes {
+        finalizeCount += 1
+        defer {
+            finalizeCount -= 1
+            // Another session may have waited for this one.
+            if sessionID != session { ensureLiveDrive() }
+        }
         if let task = liveTask {
             await withTaskCancellationHandler {
                 await task.value
@@ -202,35 +243,40 @@ public actor NotesEngine: NotesWriting {
         }
         try Task.checkCancellation()
 
-        if sessionID != session {
-            sessionID = session
-            notes = LectureNotes()
+        if sessionID == nil { sessionID = session }
+        if sessionID == session {
+            cancelWake()
+            self.focusedSlot = focusedSlot
         }
-        isFinalizing = true
-        defer { isFinalizing = false }
-        self.focusedSlot = focusedSlot
 
         // Deduplicate by id (last wins), then order.
         var byID: [Int: TranscriptSegment] = [:]
         for segment in transcript { byID[segment.id] = segment }
         let ordered = byID.values.sorted { $0.id < $1.id }
-        for segment in ordered { segmentsByID[segment.id] = segment }
-        guard !ordered.isEmpty else { return notes }
+        var current = sessionID == session ? notes : LectureNotes()
+        guard !ordered.isEmpty else { return current }
+        if sessionID == session {
+            for segment in ordered { segmentsByID[segment.id] = segment }
+        }
 
         let chunks = Self.chunks(ordered, focusedSlot: focusedSlot, maxCharacters: config.finalizeChunkCharacters)
-        var current = notes
         for chunk in chunks {
-            current = try await finalizeChunk(chunk, notes: current, focusedSlot: focusedSlot)
-            self.notes = current
-            emit(.notes(current))
+            current = try await finalizeChunk(chunk, notes: current, session: session)
+            // A new session may have started while this one was finishing.
+            if sessionID == session {
+                notes = current
+                emit(.notes(current))
+            }
         }
         if let maxID = ordered.map(\.id).max(), maxID > current.coveredThrough {
             current.coveredThrough = maxID
-            notes = current
         }
-        lastPassAt = clock.now()
-        halted = false
-        emit(.status(.idle))
+        if sessionID == session {
+            notes = current
+            lastPassAt = clock.now()
+            halted = false
+            emit(.status(.idle))
+        }
         return current
     }
 
@@ -293,6 +339,7 @@ public actor NotesEngine: NotesWriting {
             notes = applied
             lastPassAt = clock.now()
             consecutiveFailures = 0
+            lastFailureWasOffline = false
             nextAttemptAt = nil
             emit(.notes(notes))
             emit(.status(.idle))
@@ -312,6 +359,7 @@ public actor NotesEngine: NotesWriting {
     /// Handles a failed pass. True means "loop may re-check eligibility".
     private func handleFailure(_ error: LLMError, snapshotMaxID: Int) -> Bool {
         let now = clock.now()
+        lastFailureWasOffline = error == .offline
         switch error {
         case .unauthorized:
             halted = true
@@ -344,7 +392,6 @@ public actor NotesEngine: NotesWriting {
         case .offline:
             consecutiveFailures += 1
             nextAttemptAt = now.addingTimeInterval(backoff())
-            if network != nil { connected = false }
             emit(.status(.waitingForNetwork))
             return false
         case .server, .truncated, .invalidResponse:
@@ -365,7 +412,7 @@ public actor NotesEngine: NotesWriting {
     private func finalizeChunk(
         _ chunk: [(segment: TranscriptSegment, text: String)],
         notes: LectureNotes,
-        focusedSlot: Int?
+        session: UUID
     ) async throws -> LectureNotes {
         var current = notes
         let sentItems = chunk
@@ -381,6 +428,7 @@ public actor NotesEngine: NotesWriting {
         }
 
         var attempt = 0
+        var rejection: String?
         while true {
             attempt += 1
             try Task.checkCancellation()
@@ -389,12 +437,13 @@ public actor NotesEngine: NotesWriting {
                     system: NotesPrompts.system,
                     user: NotesPrompts.userPrompt(
                         notes: current, deltaLines: boundedItems.map(\.line),
-                        skippedEarlier: false, isFinalPass: true
+                        skippedEarlier: false, isFinalPass: true,
+                        rejection: rejection
                     ),
                     jsonSchema: NotesPrompts.patchJSONSchema,
-                    maxOutputTokens: config.maxOutputTokens,
+                    maxOutputTokens: config.finalizeMaxOutputTokens,
                     temperature: 0.2,
-                    sessionID: sessionID?.uuidString ?? "iconiq-notes"
+                    sessionID: session.uuidString
                 )
                 let reply = try await llm.complete(request)
                 let patch = try NotesPrompts.decodePatch(reply)
@@ -418,40 +467,66 @@ public actor NotesEngine: NotesWriting {
                     transient = false
                 }
                 guard transient, attempt < config.maxFinalizeAttempts else { throw error }
-                try await clock.sleep(delay ?? backoff(failures: attempt))
-            } catch is NotePatchError {
+                let wait = delay ?? config.finalizeBackoffSeconds * Double(attempt)
+                guard wait <= config.maxFinalizeWaitSeconds else { throw error }
+                try await clock.sleep(wait)
+            } catch let error as NotePatchError {
                 guard attempt < config.maxFinalizeAttempts else { throw LLMError.invalidResponse }
-                try await clock.sleep(backoff(failures: attempt))
+                rejection = String(describing: error)
             }
         }
     }
 
     // MARK: - Wake-ups and network
 
+    /// Sleeps until time is the only thing left to wait for. When something
+    /// else blocks the next pass (network, key, too few words), the event
+    /// that clears it calls `ensureLiveDrive`, so no timer is needed.
     private func scheduleWakeIfNeeded() {
-        guard started, !wakeScheduled, let at = nextAttemptAt else { return }
-        wakeScheduled = true
-        let delay = max(0, at.timeIntervalSince(clock.now()))
+        guard started, !halted, !isFinalizing, connected, hasEnoughWords() else { return }
+        let intervalEnd = lastPassAt?.addingTimeInterval(config.minIntervalSeconds)
+        guard let at = [nextAttemptAt, intervalEnd].compactMap({ $0 }).max() else { return }
+        let delay = at.timeIntervalSince(clock.now())
+        guard delay > 0 else { return }
+        if let wakeAt, wakeAt <= at { return }
+
+        cancelWake()
+        wakeAt = at
+        let token = wakeToken
         let clock = self.clock
         wakeTask = Task { [weak self] in
-            try? await clock.sleep(delay)
-            await self?.wakeUp()
+            do { try await clock.sleep(delay) } catch { return }
+            await self?.wakeUp(token)
         }
     }
 
-    private func wakeUp() {
-        wakeScheduled = false
+    private func cancelWake() {
+        wakeTask?.cancel()
         wakeTask = nil
+        wakeAt = nil
+        wakeToken += 1
+    }
+
+    private func wakeUp(_ token: Int) {
+        guard token == wakeToken else { return }
+        wakeTask = nil
+        wakeAt = nil
         ensureLiveDrive()
     }
 
     private func networkChanged(_ isConnected: Bool) {
+        let wasConnected = connected
         connected = isConnected
         guard started else { return }
         if isConnected {
-            nextAttemptAt = nil
+            // The monitor also reports changes between working networks.
+            // Those must not cancel a rate-limit wait.
+            guard !wasConnected || lastFailureWasOffline else { return }
+            if lastFailureWasOffline { nextAttemptAt = nil }
+            lastFailureWasOffline = false
+            if !halted, liveTask == nil { emit(.status(.idle)) }
             ensureLiveDrive()
-        } else {
+        } else if !halted {
             emit(.status(.waitingForNetwork))
         }
     }
@@ -470,6 +545,10 @@ public actor NotesEngine: NotesWriting {
         guard started, !halted, !isFinalizing, connected else { return false }
         if let nextAttemptAt, now < nextAttemptAt { return false }
         if let lastPassAt, now.timeIntervalSince(lastPassAt) < config.minIntervalSeconds { return false }
+        return hasEnoughWords()
+    }
+
+    private func hasEnoughWords() -> Bool {
         guard let snapshot = pendingSnapshot() else { return false }
         let words = Self.wordCount(snapshot.segments, focusedSlot: focusedSlot)
         return words >= config.minNewWords

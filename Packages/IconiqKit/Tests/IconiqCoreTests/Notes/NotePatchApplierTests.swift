@@ -51,6 +51,13 @@ final class NotePatchApplierTests: XCTestCase {
         XCTAssertEqual(result.sections[0].bullets[0].sources, [0])
     }
 
+    func testReplaceMayKeepSourcesFromAnEarlierPass() throws {
+        let op = NoteOp(op: .replaceBullet, id: "b1", text: "Merged.", sources: [0, 5])
+        let result = try apply([op], valid: [5], coveredThrough: 5)
+        XCTAssertEqual(result.sections[0].bullets[0].sources, [0, 5])
+        expectError([NoteOp(op: .replaceBullet, id: "b1", text: "Merged.", sources: [1])], .unknownSource(1), valid: [5])
+    }
+
     func testEmptyOpsIsValidNoOpAcknowledgement() throws {
         let result = try apply([])
         XCTAssertEqual(result.revision, 3)

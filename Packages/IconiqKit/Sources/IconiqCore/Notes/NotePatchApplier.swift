@@ -32,7 +32,8 @@ public enum NotePatchError: Error, Equatable, Sendable {
 /// - `replaceBullet`: `id` and `text` required. `section`, if given, must
 ///   be the section that contains the bullet. `sources` is optional:
 ///   `nil` keeps the bullet's existing sources, a present list must be
-///   non-empty and valid.
+///   non-empty, and may mix valid new sources with ones the bullet
+///   already had.
 /// - `removeBullet`: `id` required; `section`, if given, must contain it.
 ///
 /// An empty `ops` list is a valid no-op acknowledgement of the delta: the
@@ -97,7 +98,8 @@ public enum NotePatchApplier {
             let location = try locateBullet(id, section: op.section, in: notes)
             let sources: [Int]
             if let given = op.sources {
-                sources = try checkedSources(given, validSourceIDs: validSourceIDs)
+                let existing = notes.sections[location.section].bullets[location.index].sources
+                sources = try checkedSources(given, validSourceIDs: validSourceIDs.union(existing))
             } else {
                 sources = notes.sections[location.section].bullets[location.index].sources
             }
