@@ -100,7 +100,10 @@ final class SceneRendererTests: XCTestCase {
         XCTAssertGreaterThan(image.width, 10)
         XCTAssertGreaterThan(image.height, 10)
         XCTAssertGreaterThan(distinctColors(image), 2)
-        add(XCTAttachment(image: UIImage(cgImage: image)))
+        let attachment = XCTAttachment(image: UIImage(cgImage: image))
+        attachment.name = "equation"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testKaTeXRejectsInvalidLaTeX() async {

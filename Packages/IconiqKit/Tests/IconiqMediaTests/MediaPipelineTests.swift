@@ -61,10 +61,15 @@ final class MediaPipelineTests: XCTestCase {
             let image = try XCTUnwrap(UIImage(data: data), still.id)
             XCTAssertEqual(image.size.width, 1920)
             XCTAssertEqual(image.size.height, 1080)
-            add(XCTAttachment(image: image))
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "still-\(still.id)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
         XCTAssertFalse(result.stills.contains { $0.altText.isEmpty })
         if let videoAttachment = try? XCTAttachment(contentsOfFile: videoURL) {
+            videoAttachment.name = "lesson-video"
+            videoAttachment.lifetime = .keepAlways
             add(videoAttachment)
         }
 

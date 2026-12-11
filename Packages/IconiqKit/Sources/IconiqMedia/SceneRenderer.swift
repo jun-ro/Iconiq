@@ -44,7 +44,7 @@ public enum SceneRenderer {
     static let cream = UIColor(red: 1.0, green: 0.953, blue: 0.878, alpha: 1)              // #FFF3E0
     static let orange = UIColor(red: 1.0, green: 0.604, blue: 0.235, alpha: 1)             // #FF9A3C
     static let card = UIColor(red: 0.106, green: 0.106, blue: 0.122, alpha: 1)             // #1B1B1F
-    static let cardRaised = UIColor(red: 0.141, green: 0.145, blue: 0.153, alpha: 1)       // #242427
+    static let cardRaised = UIColor(red: 0.141, green: 0.141, blue: 0.153, alpha: 1)       // #242427
     static let muted = UIColor(red: 0.702, green: 0.682, blue: 0.639, alpha: 1)            // #B3AEA3
     static let inkOnOrange = UIColor(red: 0.102, green: 0.051, blue: 0.008, alpha: 1)      // #1A0D02
     static let axis = UIColor(red: 0.28, green: 0.28, blue: 0.31, alpha: 1)
@@ -497,15 +497,17 @@ public enum SceneRenderer {
             drawArrow(from: start, to: end, color: orange.withAlphaComponent(p))
             if let text = label(edge) {
                 let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                // Beside a downward arrow, on the side with more room.
+                let onLeft = !sideways && middle.x > rect.midX
                 let box = sideways
                     ? CGRect(x: middle.x - gapX / 2 + 8, y: middle.y - 118, width: gapX - 16, height: 96)
-                    : CGRect(x: middle.x + 28, y: middle.y - 44, width: 420, height: 80)
+                    : CGRect(x: onLeft ? middle.x - 448 : middle.x + 28, y: middle.y - 44, width: 420, height: 80)
                 let fitted = try fittedText(text, base: 28, min: 20, weight: .bold, maxWidth: box.width,
                                             maxHeight: box.height, maxLines: 4, element: "edge")
                 // Sideways labels rest on the arrow instead of floating above it.
                 let y = sideways ? box.maxY - fitted.size.height : box.midY - fitted.size.height / 2
                 drawText(text, in: CGRect(x: box.minX, y: y, width: box.width, height: fitted.size.height + 8),
-                         font: fitted.font, color: muted, alignment: sideways ? .center : .left, alpha: p)
+                         font: fitted.font, color: muted, alignment: sideways ? .center : (onLeft ? .right : .left), alpha: p)
             }
         }
 

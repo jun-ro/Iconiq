@@ -162,14 +162,14 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
             view.loadHTMLString(page, baseURL: nil)
         }
 
-        // Fonts load only once something uses them, so wait for them after typesetting.
+        // Every font is built into the page. Ask for each one directly: `document.fonts.ready` waits
+        // for the page to be drawn, which may never happen while it is off screen.
         let script = """
         const target = document.getElementById('m');
         try {
           katex.render(latex, target, {throwOnError: true, trust: false, strict: 'ignore', displayMode: false, maxSize: 20});
         } catch (error) { return {error: String((error && error.message) || error)}; }
-        target.getBoundingClientRect();
-        await document.fonts.ready;
+        await Promise.all(Array.from(document.fonts).map(font => font.load().catch(() => null)));
         const box = target.getBoundingClientRect();
         return {x: box.x, y: box.y, width: box.width, height: box.height};
         """
