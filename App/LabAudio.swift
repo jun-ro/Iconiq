@@ -305,15 +305,15 @@ enum LectureSynth {
                 lock.unlock()
                 return
             }
-            if buffer.frameLength == 0 {
+            guard let pcm = buffer as? AVAudioPCMBuffer else {
+                lock.unlock()
+                return
+            }
+            if pcm.frameLength == 0 {
                 self.continuation = nil
                 let result = samples
                 lock.unlock()
                 continuation.resume(returning: result)
-                return
-            }
-            guard let pcm = buffer as? AVAudioPCMBuffer else {
-                lock.unlock()
                 return
             }
             if converter == nil {

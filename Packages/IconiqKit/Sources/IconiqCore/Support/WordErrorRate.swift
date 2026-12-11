@@ -43,8 +43,10 @@ public enum WordErrorRate {
         for i in 0...ref.count { distances[i][0] = i }
         for j in 0...hyp.count { distances[0][j] = j }
 
-        for i in 1...ref.count {
-            for j in 1...hyp.count {
+        // stride(through:) is empty when the hypothesis is empty, where
+        // 1...0 would trap.
+        for i in stride(from: 1, through: ref.count, by: 1) {
+            for j in stride(from: 1, through: hyp.count, by: 1) {
                 let substitutionCost = ref[i - 1] == hyp[j - 1] ? 0 : 1
                 distances[i][j] = min(
                     distances[i - 1][j] + 1,       // deletion
