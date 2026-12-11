@@ -211,7 +211,11 @@ final class NemotronEngineWithFakeBackendTests: XCTestCase {
 
         let words = await collector.value
         XCTAssertEqual(words.map(\.text), ["one", "two", "three", "four"])
-        XCTAssertEqual(words.map { $0.start }, [0.1, 0.4, 1.0, 1.5], accuracy: 0.0001)
+        let expectedStarts = [0.1, 0.4, 1.0, 1.5]
+        XCTAssertEqual(words.count, expectedStarts.count)
+        for (word, expected) in zip(words, expectedStarts) {
+            XCTAssertEqual(word.start, expected, accuracy: 0.0001)
+        }
         let resets = await backend.resetCount
         XCTAssertGreaterThanOrEqual(resets, 2) // start reset + rollover reset (+finish)
         let released = await backend.released
@@ -226,6 +230,8 @@ final class NemotronEngineWithFakeBackendTests: XCTestCase {
             XCTFail("expected languageUnsupported")
         } catch let error as SpeechError {
             XCTAssertEqual(error, .languageUnsupported)
+        } catch {
+            XCTFail("wrong error: \(error)")
         }
     }
 }
