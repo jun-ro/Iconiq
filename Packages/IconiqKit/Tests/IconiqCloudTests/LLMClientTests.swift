@@ -35,6 +35,7 @@ final class LLMClientTests: XCTestCase {
         XCTAssertEqual(text, "{\"ok\":true}")
 
         let chatRequest = try XCTUnwrap(StubURLProtocol.requests.first { $0.url?.path.contains("chat/completions") == true })
+        XCTAssertEqual(chatRequest.url?.absoluteString, "https://opencode.ai/inference/go/openai/v1/chat/completions")
         XCTAssertEqual(chatRequest.value(forHTTPHeaderField: "User-Agent"), "Iconiq/9.9")
         XCTAssertEqual(chatRequest.value(forHTTPHeaderField: "Authorization"), "Bearer test-key-value")
         XCTAssertEqual(chatRequest.value(forHTTPHeaderField: "x-opencode-session"), "lecture-42")

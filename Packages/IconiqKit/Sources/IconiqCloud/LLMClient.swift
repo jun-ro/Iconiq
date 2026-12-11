@@ -79,7 +79,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         }
 
         let supportsSchema = await schemaSupport(for: request, settings: settings)
-        var urlRequest = URLRequest(url: Self.endpoint(settings.baseURL, "chat"))
+        var urlRequest = URLRequest(url: Self.endpoint(settings.baseURL, "chat/completions"))
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -248,13 +248,11 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         }
     }
 
-    static func endpoint(_ base: URL, _ lastComponent: String) -> URL {
+    static func endpoint(_ base: URL, _ path: String) -> URL {
         var result = base
-        if !result.path.hasSuffix("/") {
-            result.appendPathComponent(lastComponent, isDirectory: false)
-            return result
+        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            result.appendPathComponent(String(component), isDirectory: false)
         }
-        result.appendPathComponent(lastComponent, isDirectory: false)
         return result
     }
 
