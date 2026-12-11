@@ -68,6 +68,28 @@ for demo in "${DEMOS[@]}"; do
   fi
 done
 
+# One lesson video made by the real app: equations need an app window, so tests cannot cover them.
+echo "Media check: --media-check"
+CONTAINER="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)"
+RESULT="$CONTAINER/Documents/media-check/result.txt"
+rm -rf "$CONTAINER/Documents/media-check"
+xcrun simctl launch "$UDID" "$BUNDLE_ID" --media-check || true
+for _ in $(seq 1 120); do
+  [ -f "$RESULT" ] && break
+  sleep 5
+done
+mkdir -p "$SCREENSHOT_DIR/media-check"
+for item in video.mp4 stills manifest.json result.txt; do
+  cp -R "$CONTAINER/Documents/media-check/$item" "$SCREENSHOT_DIR/media-check/" || true
+done
+xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+if grep -q "^ok" "$RESULT" 2>/dev/null; then
+  cat "$RESULT"; echo
+else
+  echo "error: media check did not pass: $(cat "$RESULT" 2>/dev/null || echo "no result after 10 minutes")" >&2
+  failures=$((failures + 1))
+fi
+
 ls -lh "$SCREENSHOT_DIR"
 if [ "$failures" -ne 0 ]; then
   echo "error: $failures screenshot(s) failed" >&2

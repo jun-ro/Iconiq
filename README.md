@@ -1,12 +1,16 @@
 # Iconiq
 
-Iconiq is a native iPhone app for lectures. The idea: it records a lecture on the phone,
-transcribes the speech on the device, and then helps turn the transcript into notes and
-teaching media.
+Iconiq is a native iPhone app for lectures. It records a lecture, writes the words down on the
+phone itself, makes notes while you listen, and turns the finished lecture into a short teaching
+video with pictures.
 
-**Iconiq is early and unfinished.** The app currently shows only a placeholder screen.
-The recording, transcription, notes and media modules are being built piece by piece;
-see `docs/ARCHITECTURE.md` for the plan and what is decided.
+- **Speech stays on the phone.** The default model is Nemotron Streaming (English, about 600 MB,
+  downloaded once). Speakers are told apart, and one voice can be put in focus.
+- **Notes use a provider you choose**, such as OpenCode Go, with your own key. Only text is sent,
+  never sound.
+- **Videos are drawn and spoken on the phone.** The provider only plans the scenes.
+- **Finished sessions can be copied** to a computer over Tailscale or to Google Drive. See
+  `docs/sync-setup.md`.
 
 ## Getting the app
 
@@ -33,5 +37,7 @@ screenshots, and archives an unsigned IPA. See `.github/workflows/build.yml`.
 
 ## Status
 
-Nothing in the app works end to end yet. Progress is tracked in the commits and in
-`docs/ARCHITECTURE.md`.
+Every part is built and connected, and each build runs the tests and makes one real lesson video
+in the simulator. These still need proof on a real iPhone: speech speed and accuracy, heat and
+battery in long lectures, recording with the screen locked, and finishing a video in the
+background. `docs/ARCHITECTURE.md` explains the design.

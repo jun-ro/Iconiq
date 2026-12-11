@@ -383,6 +383,8 @@ public actor SyncManager: SyncManaging {
                 let path = url.resolvingSymlinksInPath().path
                 guard path.hasPrefix(mediaDir.path + "/") else { continue }
                 let relative = String(path.dropFirst(mediaDir.path.count + 1))
+                // A video that is still being made. It is renamed when it is complete.
+                if relative.hasSuffix(".tmp.mp4") { continue }
                 if stillExtensions.contains(ext) {
                     stills.append((url, "media/\(relative)"))
                 } else if settings.includeVideos, videoExtensions.contains(ext) {

@@ -61,7 +61,8 @@ final class SyncManagerTests: XCTestCase {
         let store = FakeSessionStore()
         let meta = makeMeta()
         try store.addSession(meta, segments: makeSegments(), notes: makeNotes(),
-                             mediaFiles: [("scene1.png", "PNGDATA"), ("video.mp4", "VIDEODATA"), ("audio.m4a", "SKIPME")])
+                             mediaFiles: [("scene1.png", "PNGDATA"), ("video.mp4", "VIDEODATA"), ("audio.m4a", "SKIPME"),
+                                          ("video.tmp.mp4", "UNFINISHED")])
         let dest = FakeDestination()
         let (manager, _) = try await makeManager(store: store, destination: dest, network: FakeNetwork(wifi: true))
         await manager.syncNow()
@@ -72,6 +73,7 @@ final class SyncManagerTests: XCTestCase {
         XCTAssertTrue(paths.contains { $0.hasSuffix("/session.json") })
         XCTAssertTrue(paths.contains { $0.hasSuffix("/media/scene1.png") })
         XCTAssertTrue(paths.contains { $0.hasSuffix("/media/video.mp4") })
+        XCTAssertFalse(paths.contains { $0.hasSuffix(".tmp.mp4") })
         XCTAssertFalse(paths.contains { $0.contains("audio") }, "non still/video media must be skipped")
         // Order: text/JSON first, stills, video last.
         XCTAssertTrue(paths.last?.hasSuffix("/media/video.mp4") == true, paths.description)
