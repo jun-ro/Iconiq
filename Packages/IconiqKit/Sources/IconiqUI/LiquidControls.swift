@@ -46,7 +46,7 @@ struct LiquidControls: View {
             let scale = w / 318
             let cx = w / 2
             let cy = h * 0.53
-            let sep = 86 * split * scale
+            let sep = 92 * split * scale
             let bob = (!frozen && mode == .live) ? sin(time * 1.7) * 4 * scale + level * 5 * scale : 0
             let leftX = cx - sep + bob * 0.8 - dip * 14 * scale
             let rightX = cx + sep - bob
@@ -64,10 +64,10 @@ struct LiquidControls: View {
                             ctx.addFilter(.blur(radius: 7 * scale))
                             ctx.drawLayer { layer in
                                 let wobble: Double = mode == .paused ? 0.004 : (frozen ? 0.03 : min(0.028 + level * 0.075, 0.1))
-                                let centreR = (45 + (mode == .live ? level * 3 : 0) + hold.progress * 17) * scale
+                                let centreR = (43 + (mode == .live ? level * 3 : 0) + hold.progress * 17) * scale
                                 layer.fill(blobPath(cx: cx, cy: cy, r: centreR, wobble: wobble, t: time, phase: 0, scale: scale), with: .color(.white))
                                 if isLiveLike {
-                                    let sideR = 31 * min(1, 0.5 + split * 0.5) * scale
+                                    let sideR = 29 * min(1, 0.5 + split * 0.5) * scale
                                     layer.fill(blobPath(cx: leftX, cy: leftY, r: sideR, wobble: wobble * 1.3, t: time, phase: -2, scale: scale), with: .color(.white))
                                     layer.fill(blobPath(cx: rightX, cy: sideY, r: sideR, wobble: wobble * 1.3, t: time, phase: 2, scale: scale), with: .color(.white))
                                 }
