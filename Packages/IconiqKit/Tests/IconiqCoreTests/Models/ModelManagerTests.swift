@@ -2,18 +2,18 @@ import Foundation
 import XCTest
 @testable import IconiqCore
 
-private actor FakeInstaller: ModelInstalling {
+private final class FakeInstaller: ModelInstalling, @unchecked Sendable {
     let model: ModelID
     private let bytes: Int64?
-    private var unavailable: String?
-    private var installedFlag = false
-    private var stepProgress: [Double]
-    private var stepDelay: Duration
-    private var failure: Error?
-
-    private(set) var installCallCount = 0
-    private(set) var removeCallCount = 0
-    private(set) var sawCancellation = false
+    private let unavailable: String?
+    private let stepProgress: [Double]
+    private let stepDelay: Duration
+    private let failure: Error?
+    private let lock = NSLock()
+    private var installedFlag: Bool
+    private var installCalls = 0
+    private var removeCalls = 0
+    private var cancelled = false
 
     init(
         model: ModelID, bytes: Int64? = 1234, unavailable: String? = nil,
@@ -30,31 +30,32 @@ private actor FakeInstaller: ModelInstalling {
     }
 
     var approximateBytes: Int64? { bytes }
+    var installCallCount: Int { lock.withLock { installCalls } }
+    var removeCallCount: Int { lock.withLock { removeCalls } }
+    var sawCancellation: Bool { lock.withLock { cancelled } }
 
     func unavailableReason() async -> String? { unavailable }
 
-    func isInstalled() async -> Bool { installedFlag }
+    func isInstalled() async -> Bool { lock.withLock { installedFlag } }
 
     func install(allowCellular: Bool, progress: @escaping @Sendable (Double) -> Void) async throws {
-        installCallCount += 1
-        sawCancellation = false
+        lock.withLock { installCalls += 1; cancelled = false }
         for step in stepProgress {
             do {
                 try await Task.sleep(for: stepDelay)
                 try Task.checkCancellation()
             } catch {
-                sawCancellation = true
+                lock.withLock { cancelled = true }
                 throw CancellationError()
             }
             progress(step)
         }
         if let failure { throw failure }
-        installedFlag = true
+        lock.withLock { installedFlag = true }
     }
 
     func remove() async throws {
-        removeCallCount += 1
-        installedFlag = false
+        lock.withLock { removeCalls += 1; installedFlag = false }
     }
 }
 
@@ -129,14 +130,14 @@ final class ModelManagerTests: XCTestCase {
         XCTAssertEqual(collector.states.first, .notInstalled(approximateBytes: 1234))
         XCTAssertEqual(collector.states.last, .installed)
         XCTAssertTrue(collector.downloadingFractions.contains(0.25))
-        XCTAssertEqual(await fake.installCallCount, 1)
+        XCTAssertEqual(fake.installCallCount, 1)
     }
 
     func testSecondInstallWhenAlreadyInstalledDoesNotRedownload() async {
         let fake = FakeInstaller(model: .nemotronSpeech, installed: true)
         let manager = ModelManager(installers: [fake])
         await manager.install(.nemotronSpeech, allowCellular: true)
-        XCTAssertEqual(await fake.installCallCount, 0)
+        XCTAssertEqual(fake.installCallCount, 0)
         XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
     }
 
@@ -148,7 +149,7 @@ final class ModelManagerTests: XCTestCase {
         async let second = manager.install(.nemotronSpeech, allowCellular: true)
         await first
         await second
-        XCTAssertEqual(await fake.installCallCount, 1)
+        XCTAssertEqual(fake.installCallCount, 1)
         XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
     }
 
@@ -156,12 +157,12 @@ final class ModelManagerTests: XCTestCase {
         let fake = FakeInstaller(model: .nemotronSpeech, stepProgress: Array(repeating: 0.5, count: 100), stepDelay: .milliseconds(20))
         let manager = ModelManager(installers: [fake])
         let installing = Task { await manager.install(.nemotronSpeech, allowCellular: false) }
-        XCTAssertTrue(await waitUntil { await fake.installCallCount == 1 })
+        XCTAssertTrue(await waitUntil { fake.installCallCount == 1 })
 
         await manager.cancel(.nemotronSpeech)
         await installing.value
 
-        XCTAssertTrue(await fake.sawCancellation)
+        XCTAssertTrue(fake.sawCancellation)
         XCTAssertEqual(await manager.state(of: .nemotronSpeech), .notInstalled(approximateBytes: 1234))
         XCTAssertFalse(await fake.isInstalled())
     }
@@ -170,7 +171,7 @@ final class ModelManagerTests: XCTestCase {
         let fake = FakeInstaller(model: .nemotronSpeech)
         let manager = ModelManager(installers: [fake])
         await manager.cancel(.nemotronSpeech)
-        XCTAssertEqual(await fake.installCallCount, 0)
+        XCTAssertEqual(fake.installCallCount, 0)
     }
 
     func testFailedInstallReportsFailed() async {
@@ -187,7 +188,7 @@ final class ModelManagerTests: XCTestCase {
         let fake = FakeInstaller(model: .nemotronSpeech, installed: true)
         let manager = ModelManager(installers: [fake])
         try? await manager.remove(.nemotronSpeech)
-        XCTAssertEqual(await fake.removeCallCount, 1)
+        XCTAssertEqual(fake.removeCallCount, 1)
         XCTAssertEqual(await manager.state(of: .nemotronSpeech), .notInstalled(approximateBytes: 1234))
     }
 
@@ -261,8 +262,8 @@ final class ModelManagerTests: XCTestCase {
         async let b = manager.install(.speakerFocus, allowCellular: false)
         await a
         await b
-        XCTAssertEqual(await speech.installCallCount, 1)
-        XCTAssertEqual(await speaker.installCallCount, 1)
+        XCTAssertEqual(speech.installCallCount, 1)
+        XCTAssertEqual(speaker.installCallCount, 1)
         XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
         XCTAssertEqual(await manager.state(of: .speakerFocus), .installed)
     }
