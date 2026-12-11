@@ -93,7 +93,7 @@ public actor FileTranscriber {
                     let skipFrames = AVAudioFramePosition(remainingSkip * file.processingFormat.sampleRate)
                     file.framePosition = min(skipFrames, file.length)
                 }
-                while true {
+                while file.framePosition < file.length {
                     try Task.checkCancellation()
                     guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192) else { break }
                     try file.read(into: buffer)

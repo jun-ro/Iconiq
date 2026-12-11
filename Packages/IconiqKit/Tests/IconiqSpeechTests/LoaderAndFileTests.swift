@@ -138,11 +138,13 @@ final class FileTranscriberTests: XCTestCase {
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
         ]
-        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let frames = AVAudioFrameCount(seconds * 16_000)
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
-        buffer.frameLength = frames
-        try file.write(from: buffer)
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            let frames = AVAudioFrameCount(seconds * 16_000)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            buffer.frameLength = frames
+            try file.write(from: buffer)
+        }
         return url
     }
 
