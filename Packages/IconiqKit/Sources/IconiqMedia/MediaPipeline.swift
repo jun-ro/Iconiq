@@ -297,10 +297,6 @@ public actor MediaPipeline: MediaProducing {
                 }
                 stills.append(MediaResult.Still(id: scene.id, fileName: "stills/" + stillName, altText: scene.altText))
 
-                for audio in sentenceAudios {
-                    try writer.appendAudio(fileURL: audio.fileURL, at: CMTime(seconds: globalTime + timing.start(ofSentence: audio.index), preferredTimescale: 600))
-                }
-
                 let frameCount = max(1, Int(ceil(timing.duration * Double(config.fps))))
                 var lastImage: CGImage?
                 var lastImageTime: TimeInterval = -1
@@ -324,6 +320,11 @@ public actor MediaPipeline: MediaProducing {
                     try autoreleasepool {
                         try writer.appendFrame(image: image, presentationTime: CMTime(seconds: globalTime + t, preferredTimescale: 600))
                     }
+                }
+                // Audio goes in after this scene's frames: AVAssetWriter stalls an audio input
+                // that runs ahead of the video timeline.
+                for audio in sentenceAudios {
+                    try writer.appendAudio(fileURL: audio.fileURL, at: CMTime(seconds: globalTime + timing.start(ofSentence: audio.index), preferredTimescale: 600))
                 }
                 globalTime += timing.duration
                 manifest.upsert(MediaManifest.SceneRecord(

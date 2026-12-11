@@ -96,9 +96,9 @@ enum MediaTestData {
                 content: SceneContent(comparison: SceneTable(
                     columns: ["Stage", "Input", "Output"],
                     rows: [SceneTable.Row(id: "r1", cells: ["Light", "12 water", "6 oxygen"]),
-                           SceneTable.Row(id: "r2", cells: ["Cycle", "6 CO2", "1 glucose"])])),
+                           SceneTable.Row(id: "r2", cells: ["Cycle", "6 carbon dioxide", "1 glucose"])])),
                 reveals: [Reveal(element: "r1", sentence: 0)],
-                altText: "Table comparing 12 water in and 6 oxygen out with 6 CO2 in and 1 glucose out."),
+                altText: "Table comparing 12 water in and 6 oxygen out with 6 carbon dioxide in and 1 glucose out."),
             TeachingScene(id: "s7", purpose: .check, heading: "Check yourself",
                 narration: ["How many waters does the light reaction split?"],
                 sources: [7, 9],

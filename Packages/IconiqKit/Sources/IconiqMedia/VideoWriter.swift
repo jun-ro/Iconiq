@@ -116,7 +116,7 @@ public final class VideoWriter: @unchecked Sendable {
     private func waitReady(_ input: AVAssetWriterInput, field: String) throws {
         var spins = 0
         while !input.isReadyForMoreMediaData {
-            if isCancelled { throw VideoWriterError.cancelled }
+            if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
             spins += 1
             if spins > 6000 { throw VideoWriterError.notReady("\(field) input stalled") } // ~30 s ceiling
             Thread.sleep(forTimeInterval: 0.005)

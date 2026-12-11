@@ -18,7 +18,8 @@ public protocol EquationRendering: Sendable {
 }
 
 /// KaTeX in a fixed, offline `WKWebView`: non-persistent store, bundled files only, all other
-/// navigation cancelled, `trust` off, `throwOnError` on, and a hard timeout. The LaTeX reaches
+/// navigation cancelled, `trust` off, `throwOnError` on, and a hard deadline on every stage
+/// (a hung web process abandons the stage instead of hanging the caller). The LaTeX reaches
 /// JavaScript as a JSON string value, never by interpolation into HTML or script source.
 public final class KaTeXEquationRenderer: EquationRendering, @unchecked Sendable {
     private let cacheDirectory: URL?
@@ -61,12 +62,36 @@ public final class KaTeXEquationRenderer: EquationRendering, @unchecked Sendable
     }
 }
 
+/// One-shot resume box: the first caller to claim it wins, later resumes are dropped.
+private final class StageBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var claimed = false
+
+    func set(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock(); defer { lock.unlock() }
+        self.continuation = continuation
+    }
+
+    func resume(with result: Result<T, Error>) {
+        lock.lock()
+        if claimed {
+            lock.unlock()
+            return
+        }
+        claimed = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+}
+
 @MainActor
 private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     private let bundleDirectory: URL
     private let timeout: TimeInterval
-    private var loadContinuation: CheckedContinuation<Void, Error>?
-    private var webView: WKWebView?
+    private var loadCompletion: (@Sendable (Result<Void, Error>) -> Void)?
 
     init(bundleDirectory: URL, timeout: TimeInterval) {
         self.bundleDirectory = bundleDirectory
@@ -86,6 +111,37 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     </head><body><span id="m"></span></body></html>
     """
 
+    /// Runs one WebKit stage with a deadline. If the stage never calls back (hung web process,
+    /// no window server in a logic-test host), the deadline resumes the stage as timed out and
+    /// the caller moves on; late callbacks are dropped by the box.
+    private func stage<T>(_ start: @escaping @Sendable (@Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        let box = StageBox<T>()
+        let limit = timeout
+        let deadline = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
+            box.resume(with: .failure(EquationRendererError.timedOut))
+        }
+        defer { deadline.cancel() }
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            box.set(continuation)
+            start { result in
+                box.resume(with: result)
+            }
+        }
+    }
+
+    private func evaluate(_ view: WKWebView, script: String) async throws -> Any? {
+        try await stage { resume in
+            view.evaluateJavaScript(script) { value, error in
+                if let error {
+                    resume(.failure(error))
+                } else {
+                    resume(.success(value))
+                }
+            }
+        }
+    }
+
     func render(latex: String) async throws -> CGImage {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -94,35 +150,29 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.navigationDelegate = self
-        webView = view
-        defer { webView = nil }
 
-        try await withTimeout {
-            try await self.load(into: view)
-            let json = (try? JSONSerialization.data(withJSONObject: [latex])) ?? Data("[]".utf8)
-            let texJSON = String(data: json, encoding: .utf8) ?? "\"\""
-            // texJSON is `["..."]`; the script needs just the quoted string as a JS value.
-            let texLiteral = String(texJSON.dropFirst().dropLast())
-            let script = """
-            window.__error = null;
-            try {
-              katex.render(\(texLiteral), document.getElementById('m'),
-                {throwOnError: true, trust: false, strict: 'error'});
-            } catch (e) { window.__error = String((e && e.message) || e); }
-            'rendered';
-            """
-            _ = try await view.evaluateJavaScript(script)
-            let errorValue = try await view.evaluateJavaScript("window.__error")
-            if let message = errorValue as? String, !message.isEmpty {
-                throw EquationRendererError.kaTeX(message)
-            }
-            if errorValue is String == false, !(errorValue is NSNull) {
-                // NSNull is the success path (window.__error stays null).
-            }
+        try await load(into: view)
+
+        let json = (try? JSONSerialization.data(withJSONObject: [latex])) ?? Data("[]".utf8)
+        let texJSON = String(data: json, encoding: .utf8) ?? "\"\""
+        // texJSON is `["..."]`; the script needs just the quoted string as a JS value.
+        let texLiteral = String(texJSON.dropFirst().dropLast())
+        let script = """
+        window.__error = null;
+        try {
+          katex.render(\(texLiteral), document.getElementById('m'),
+            {throwOnError: true, trust: false, strict: 'error'});
+        } catch (e) { window.__error = String((e && e.message) || e); }
+        'rendered';
+        """
+        _ = try await evaluate(view, script: script)
+        let errorValue = try await evaluate(view, script: "window.__error")
+        if let message = errorValue as? String, !message.isEmpty {
+            throw EquationRendererError.kaTeX(message)
         }
 
         // Measure the typeset result, then snapshot only that box.
-        let rectValue = try await view.evaluateJavaScript(
+        let rectValue = try await evaluate(view, script:
             "JSON.stringify((function(){var r=document.getElementById('m').getBoundingClientRect();" +
             "return {x:r.x,y:r.y,width:r.width,height:r.height};})())")
         var crop = CGRect(x: 0, y: 0, width: 1400, height: 520)
@@ -134,14 +184,14 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
                           width: min(1400, CGFloat(w.doubleValue) + 8), height: min(520, CGFloat(h.doubleValue) + 8))
         }
 
-        let uiImage: UIImage = try await withCheckedThrowingContinuation { continuation in
+        let uiImage: UIImage = try await stage { resume in
             view.takeSnapshot(with: nil) { image, error in
                 if let error {
-                    continuation.resume(throwing: EquationRendererError.snapshotFailed(error.localizedDescription))
+                    resume(.failure(EquationRendererError.snapshotFailed(error.localizedDescription)))
                 } else if let image {
-                    continuation.resume(returning: image)
+                    resume(.success(image))
                 } else {
-                    continuation.resume(throwing: EquationRendererError.snapshotFailed("no image"))
+                    resume(.failure(EquationRendererError.snapshotFailed("no image")))
                 }
             }
         }
@@ -160,41 +210,28 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     }
 
     private func load(into view: WKWebView) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            loadContinuation = continuation
-            view.loadHTMLString(Self.template, baseURL: bundleDirectory)
+        try await stage { resume in
+            self.loadCompletion = resume
+            view.loadHTMLString(Self.template, baseURL: self.bundleDirectory)
         }
-    }
-
-    private func withTimeout<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) async throws -> T {
-        let limit = timeout
-        return try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { @MainActor in try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
-                throw EquationRendererError.timedOut
-            }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { throw EquationRendererError.timedOut }
-            return result
-        }
+        loadCompletion = nil
     }
 
     // MARK: WKNavigationDelegate — only the bundled KaTeX files may load; everything else is denied.
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loadContinuation?.resume()
-        loadContinuation = nil
+        loadCompletion?(.success(()))
+        loadCompletion = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loadContinuation?.resume(throwing: EquationRendererError.loadFailed(error.localizedDescription))
-        loadContinuation = nil
+        loadCompletion?(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
+        loadCompletion = nil
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loadContinuation?.resume(throwing: EquationRendererError.loadFailed(error.localizedDescription))
-        loadContinuation = nil
+        loadCompletion?(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
+        loadCompletion = nil
     }
 
     func webView(

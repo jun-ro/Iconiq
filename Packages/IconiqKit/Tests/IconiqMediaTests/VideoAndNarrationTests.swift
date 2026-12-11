@@ -6,7 +6,7 @@ import XCTest
 
 final class VideoAndNarrationTests: XCTestCase {
     func testSpeakableText() {
-        XCTAssertEqual(SpeechText.speakable("P(+|D)"), "P( given D)")
+        XCTAssertEqual(SpeechText.speakable("P(+|D)"), "P( plus given D)")
         XCTAssertTrue(SpeechText.speakable("\\frac{1}{2} \\times 3").contains("times"))
         XCTAssertFalse(SpeechText.speakable("\\rightarrow x^2").contains("\\"))
         XCTAssertTrue(SpeechText.speakable("6 → glucose").contains("arrow"))

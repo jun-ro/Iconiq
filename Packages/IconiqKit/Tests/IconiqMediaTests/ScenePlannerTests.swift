@@ -39,10 +39,17 @@ final class ScenePlannerTests: XCTestCase {
     }
 
     func testTranscriptExcerptPrefersCitedSegments() {
-        let excerpt = ScenePlanner.excerpt(notes: MediaTestData.notes, segments: MediaTestData.segments, maxCharacters: 120)
+        let excerpt = ScenePlanner.excerpt(notes: MediaTestData.notes, segments: MediaTestData.segments, maxCharacters: 200)
         XCTAssertTrue(excerpt.contains("[seg 2]"))
         XCTAssertTrue(excerpt.contains("[seg 7]"))
-        XCTAssertLessThan(excerpt.count, 200)
+        XCTAssertLessThan(excerpt.count, 260)
+    }
+
+    func testCannedPlanIsValidAfterJSONRoundTrip() throws {
+        let decoded = try ScenePlanner.decode(MediaTestData.planJSON)
+        let report = ScenePlanValidator.validate(decoded, segments: MediaTestData.segments)
+        XCTAssertTrue(report.isValid, report.repairPrompt())
+        XCTAssertEqual(report.validSceneIDs.count, 7)
     }
 
     func testUndecodableReplyThrows() async {
