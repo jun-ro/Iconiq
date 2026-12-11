@@ -10,14 +10,15 @@ import UIKit
 // hiding: punctuation, case, span/ITN and clock rewriting are dropped.
 // See THIRD_PARTY_NOTICES.md.
 
-/// Per-segment deadline calculation, as in Hex's v3 engine.
+/// Per-segment deadline. Longer than Hex's, because Iconiq cleans settled text in the background while
+/// speech recognition keeps the processor busy, so finishing matters more than a fast answer.
 nonisolated enum CleanupBudget: Equatable, Sendable {
     case warm(TimeInterval)
     case loading
 
-    static let warmFirstWindow: TimeInterval = 0.350
-    static let perAdditionalWindow: TimeInterval = 0.250
-    static let loadingCap: TimeInterval = 1.000
+    static let warmFirstWindow: TimeInterval = 3
+    static let perAdditionalWindow: TimeInterval = 2
+    static let loadingCap: TimeInterval = 10
     static let wordsPerWindow = 300
 
     static func forText(_ text: String, loaded: Bool) -> CleanupBudget {

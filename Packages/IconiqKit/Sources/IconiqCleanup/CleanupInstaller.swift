@@ -132,7 +132,7 @@ public final class CleanupInstaller: ModelInstalling, @unchecked Sendable {
                     progress(min(0.9, max(0, fraction) * 0.9))
                 }
             } else {
-                try await fetchArchive(to: partial) { fraction in
+                try await fetchArchive(to: partial, allowCellular: allowCellular) { fraction in
                     progress(min(0.9, max(0, fraction) * 0.9))
                 }
             }
@@ -207,11 +207,16 @@ public final class CleanupInstaller: ModelInstalling, @unchecked Sendable {
 
     private func fetchArchive(
         to partial: URL,
+        allowCellular: Bool,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let offset = CleanupModelStore.fileSize(of: partial) ?? 0
         guard offset < artifact.bytes else { return }
         var request = URLRequest(url: downloadURL ?? artifact.downloadURL)
+        // Also covers leaving Wi-Fi in the middle of the download.
+        request.allowsCellularAccess = allowCellular
+        request.allowsExpensiveNetworkAccess = allowCellular
+        request.allowsConstrainedNetworkAccess = allowCellular
         if offset > 0 {
             request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
         }
