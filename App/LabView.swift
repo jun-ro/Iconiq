@@ -106,6 +106,8 @@ final class LabViewModel: ObservableObject {
         logURL = labDir.appendingPathComponent("step-log.txt")
         reportURL = labDir.appendingPathComponent("report.txt")
         configs = LabConfigs.all.map { LabConfigState(spec: $0) }
+        // A sleeping screen would suspend downloads and loads. The user can still lock it by hand.
+        UIApplication.shared.isIdleTimerDisabled = true
         refreshOnDiskSizes()
         crashWarning = Self.findCrashWarning(in: logURL)
     }
@@ -430,7 +432,7 @@ final class LabViewModel: ObservableObject {
                 }
                 let delayText = snap.lastDelay.map { String(format: "%.2f s", $0) } ?? "—"
                 let xrt = recorder.stats.timesRealTime
-                self.liveStatsText = "fed \(String(format: "%.1f", snap.fed)) s · delay last \(delayText) max \(String(format: "%.2f", snap.maxDelay)) s · \(String(format: "%.2f", xrt))× real time · peak \(String(format: "%.0f", self.livePeakMB)) MB · thermal \(Self.thermalText()) · backlog \(String(format: "%.1f", snap.pending)) s" + (snap.error.map { " · error: \($0)" } ?? "")
+                self.liveStatsText = "fed \(String(format: "%.1f", snap.fed)) s · delay after chunk last \(delayText) max \(String(format: "%.2f", snap.maxDelay)) s · \(String(format: "%.2f", xrt))× real time · peak \(String(format: "%.0f", self.livePeakMB)) MB · thermal \(Self.thermalText()) · backlog \(String(format: "%.1f", snap.pending)) s" + (snap.error.map { " · error: \($0)" } ?? "")
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
@@ -560,7 +562,9 @@ final class LabViewModel: ObservableObject {
                 self.appendLog("SAMPLE \(id) \(line)")
             }
             guard let self else { return }
-            // stopLive closes the token (metrics only, no transcript).
+            // stopLive closes the token (metrics only, no transcript). Clear tenTask first, because stopLive
+            // would otherwise cancel this very task and make the model's finish() throw.
+            self.tenTask = nil
             await self.stopLive(logResult: true)
         }
     }

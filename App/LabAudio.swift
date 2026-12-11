@@ -7,7 +7,8 @@ import IconiqSpeech
 
 final class LiveStats: @unchecked Sendable {
     private let lock = NSLock()
-    private var captureTimes: [Date] = []
+    /// When the newest audio now inside the model was captured.
+    private var processingCapture: Date?
 
     private(set) var fedSeconds: Double = 0
     /// Audio handed to the speech queue but not yet processed, in seconds.
@@ -21,7 +22,12 @@ final class LiveStats: @unchecked Sendable {
         lock.lock()
         fedSeconds += audioSeconds
         pendingSeconds += audioSeconds
-        captureTimes.append(Date())
+        lock.unlock()
+    }
+
+    func processing(capturedAt: Date) {
+        lock.lock()
+        processingCapture = capturedAt
         lock.unlock()
     }
 
@@ -38,12 +44,12 @@ final class LiveStats: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Called when the partial transcript changes: the delay is measured
-    /// from the oldest captured-but-unacknowledged audio buffer to now.
+    /// Called when new text appears. The delay runs from the capture of the last audio the model needed to
+    /// the text. Waiting for a chunk to fill (0.56 s or 1.12 s) comes on top and is not included.
     func registerPartial() {
         lock.lock()
-        if !captureTimes.isEmpty {
-            let delay = Date().timeIntervalSince(captureTimes.removeFirst())
+        if let processingCapture {
+            let delay = Date().timeIntervalSince(processingCapture)
             lastDelaySeconds = delay
             maxDelaySeconds = max(maxDelaySeconds, delay)
         }
@@ -116,11 +122,13 @@ final class LiveRecorder: @unchecked Sendable {
     private func handle(_ buffer: AVAudioPCMBuffer) {
         guard let converted = convert(buffer) else { return }
         let audioSeconds = Double(converted.frameLength) / 16_000.0
+        let capturedAt = Date()
         stats.fed(audioSeconds: audioSeconds)
 
         let previous = chain
         chain = Task { [engine, stats] in
             await previous?.value
+            stats.processing(capturedAt: capturedAt)
             let started = Date()
             do {
                 try await engine.appendAudio(converted)
@@ -221,40 +229,24 @@ enum LectureSynth {
     /// All samples at 16 kHz mono float32.
     static func loadSamples(from url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
-        let converter = AVAudioConverter(from: file.fileFormat, to: format)
-        var samples: [Float] = []
-        // Read the whole file in 1-second buffers and convert.
-        let readBuffer = AVAudioPCMBuffer(pcmFormat: file.fileFormat, frameCapacity: AVAudioFrameCount(file.fileFormat.sampleRate))!
-        while true {
-            do {
-                try file.read(into: readBuffer)
-            } catch {
-                break
-            }
-            if readBuffer.frameLength == 0 { break }
-            if let converter {
-                guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(16_000 + 1_024)) else { break }
-                var consumed = false
-                let status = converter.convert(to: output, error: nil) { _, outStatus in
-                    if consumed {
-                        outStatus.pointee = .endOfStream
-                        return nil
-                    }
-                    consumed = true
-                    outStatus.pointee = .haveData
-                    return readBuffer
-                }
-                if status == .error || output.frameLength == 0 { break }
-                if let channel = output.floatChannelData?[0] {
-                    samples.append(contentsOf: channel.mapBuffer(count: Int(output.frameLength)))
-                }
-            } else if let channel = readBuffer.floatChannelData?[0] {
-                // No converter (identical formats): copy samples directly.
-                samples.append(contentsOf: channel.mapBuffer(count: Int(readBuffer.frameLength)))
-            }
+        let frames = AVAudioFrameCount(file.length)
+        guard frames > 0, file.processingFormat.sampleRate == 16_000,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)
+        else {
+            throw NSError(domain: "LabSynth", code: 2, userInfo: [NSLocalizedDescriptionKey: "The test recording is unreadable."])
         }
-        return samples
+        while buffer.frameLength < frames {
+            let before = buffer.frameLength
+            guard let part = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames - before) else { break }
+            try file.read(into: part)
+            guard part.frameLength > 0, let source = part.floatChannelData?[0], let target = buffer.floatChannelData?[0] else { break }
+            target.advanced(by: Int(before)).update(from: source, count: Int(part.frameLength))
+            buffer.frameLength = before + part.frameLength
+        }
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength == frames else {
+            throw NSError(domain: "LabSynth", code: 3, userInfo: [NSLocalizedDescriptionKey: "The test recording is incomplete."])
+        }
+        return channel.mapBuffer(count: Int(frames))
     }
 
     static func makeBuffer(from slice: ArraySlice<Float>) -> AVAudioPCMBuffer? {
@@ -282,6 +274,10 @@ enum LectureSynth {
             synthesizer.write(utterance) { buffer in
                 box.append(buffer)
             }
+            Task {
+                try? await Task.sleep(nanoseconds: 120_000_000_000)
+                box.timeOut()
+            }
         }
     }
 
@@ -297,6 +293,14 @@ enum LectureSynth {
 
         init(continuation: CheckedContinuation<[Float], Error>) {
             self.continuation = continuation
+        }
+
+        func timeOut() {
+            lock.lock()
+            let waiting = continuation
+            continuation = nil
+            lock.unlock()
+            waiting?.resume(throwing: NSError(domain: "LabSynth", code: 4, userInfo: [NSLocalizedDescriptionKey: "Speech synthesis did not finish in 2 minutes."]))
         }
 
         func append(_ buffer: AVAudioBuffer) {
