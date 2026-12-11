@@ -101,13 +101,18 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
         self.baseURL = baseURL ?? URL(string: "https://huggingface.co") ?? URL(fileURLWithPath: "/")
     }
 
-    private func session(allowCellular: Bool) -> URLSession {
-        if let injectedSession { return injectedSession }
+    private func configuration(allowCellular: Bool) -> URLSessionConfiguration {
+        if let injectedSession { return injectedSession.configuration }
         let configuration = URLSessionConfiguration.default
         configuration.allowsCellularAccess = allowCellular
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 3600
-        return URLSession(configuration: configuration)
+        return configuration
+    }
+
+    private func session(allowCellular: Bool) -> URLSession {
+        if let injectedSession { return injectedSession }
+        return URLSession(configuration: configuration(allowCellular: allowCellular))
     }
 
     // MARK: - Listing
@@ -166,7 +171,7 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
     // MARK: - Downloading
 
     public func download(files: [RemoteModelFile], into root: URL, allowCellular: Bool, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let session = session(allowCellular: allowCellular)
+        let sessionConfiguration = configuration(allowCellular: allowCellular)
         let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
         var completedBytes: Int64 = 0
         var lastEmitted: Double = 0
@@ -210,7 +215,7 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
                 let partial = destination.appendingPathExtension("partial")
                 let fileIndexCompleted = completedBytes
                 _ = fileIndexCompleted
-                try await downloadFile(url: url, session: session, partial: partial) { written in
+                try await downloadFile(url: url, configuration: sessionConfiguration, partial: partial) { written in
                     emit(currentBytes: written)
                 }
                 try Task.checkCancellation()
@@ -247,11 +252,16 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
         return URL(string: urlString) ?? baseURL
     }
 
-    private func downloadFile(url: URL, session: URLSession, partial: URL, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+    private func downloadFile(url: URL, configuration: URLSessionConfiguration, partial: URL, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
         let delegate = DownloadDelegate(partial: partial, onBytes: onBytes)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let task = session.downloadTask(with: URLRequest(url: url), delegate: delegate, delegateQueue: queue)
+        // URLSession delegates are session-level, so each file gets its
+        // own session built from the caller's configuration (which keeps
+        // any injected stub protocol classes in tests).
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: URLRequest(url: url))
         try await withTaskCancellationHandler {
             task.resume()
             try await delegate.wait()
