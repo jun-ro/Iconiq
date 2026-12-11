@@ -228,15 +228,17 @@ public final class VideoWriter: @unchecked Sendable {
         guard buffer.frameLength > 0, buffer.format.channelCount == 1,
               let channelData = buffer.floatChannelData else { return nil }
         let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
+        // The block buffer takes ownership of a malloc'd copy (default block allocator frees it).
+        guard let copied = malloc(bytes) else { return nil }
+        copied.copyMemory(from: UnsafeRawPointer(channelData[0]), count: bytes)
         var blockBuffer: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes,
-                                                 blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: copied, blockLength: bytes,
+                                                 blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
                                                  dataLength: bytes, flags: 0, blockBufferOut: &blockBuffer) == noErr,
-              let blockBuffer else { return nil }
-        let appendStatus = CMBlockBufferAppendMemoryBlock(blockBuffer, memoryBlock: channelData[0],
-                                                          blockLength: bytes, externalReferenceSource: nil,
-                                                          externalReferenceDeallocator: nil, externalReferenceObject: nil)
-        guard appendStatus == noErr else { return nil }
+              let blockBuffer else {
+            free(copied)
+            return nil
+        }
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTime, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         let status = CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
