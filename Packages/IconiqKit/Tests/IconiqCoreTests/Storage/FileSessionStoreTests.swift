@@ -72,7 +72,8 @@ final class FileSessionStoreTests: XCTestCase {
     }
 
     func testListEmptyWhenRootMissing() async throws {
-        XCTAssertEqual(try await store.list(), [])
+        let listed = try await store.list()
+        XCTAssertEqual(listed, [])
     }
 
     func testTranscriptAppendAndLastLinePerIDWinsSorted() async throws {
@@ -164,22 +165,27 @@ final class FileSessionStoreTests: XCTestCase {
     func testTranscriptOfSessionWithoutFileIsEmpty() async throws {
         let session = meta(createdAt: Date(timeIntervalSince1970: 1))
         try await store.save(session)
-        XCTAssertEqual(try await store.transcript(session.id), [])
+        let transcript = try await store.transcript(session.id)
+        XCTAssertEqual(transcript, [])
     }
 
     func testNotesAndPlanRoundTripAndMissingIsNil() async throws {
         let session = meta(createdAt: Date(timeIntervalSince1970: 1))
         try await store.save(session)
-        XCTAssertNil(try await store.notes(session.id))
-        XCTAssertNil(try await store.plan(session.id))
+        let missingNotes = try await store.notes(session.id)
+        XCTAssertNil(missingNotes)
+        let missingPlan = try await store.plan(session.id)
+        XCTAssertNil(missingPlan)
 
         let notes = LectureNotes(title: "Cells", revision: 2, coveredThrough: 4)
         try await store.save(notes, for: session.id)
-        XCTAssertEqual(try await store.notes(session.id), notes)
+        let savedNotes = try await store.notes(session.id)
+        XCTAssertEqual(savedNotes, notes)
 
         let plan = ScenePlan(title: "Cells", scenes: [])
         try await store.save(plan, for: session.id)
-        XCTAssertEqual(try await store.plan(session.id), plan)
+        let savedPlan = try await store.plan(session.id)
+        XCTAssertEqual(savedPlan, plan)
     }
 
     func testCorruptNotesThrows() async throws {
@@ -200,7 +206,8 @@ final class FileSessionStoreTests: XCTestCase {
         try await store.save(session)
         try await store.append([segment(0)], to: session.id)
         try await store.delete(session.id)
-        XCTAssertEqual(try await store.list(), [])
+        let remaining = try await store.list()
+        XCTAssertEqual(remaining, [])
         try await store.delete(session.id) // second delete: no throw
     }
 
@@ -216,14 +223,16 @@ final class FileSessionStoreTests: XCTestCase {
     func testVoicesBesideSessionsRoundTrip() async throws {
         XCTAssertEqual(store.voicesURL.deletingLastPathComponent(), root.deletingLastPathComponent())
         XCTAssertEqual(store.voicesURL.lastPathComponent, "voices.json")
-        XCTAssertEqual(try await store.voices(), [])
+        let initialVoices = try await store.voices()
+        XCTAssertEqual(initialVoices, [])
 
         let voices = [
             VoiceProfile(name: "Lecturer", embedding: [0.1, 0.2], createdAt: Date(timeIntervalSince1970: 5)),
             VoiceProfile(name: "Guest", embedding: [0.3], createdAt: Date(timeIntervalSince1970: 6)),
         ]
         try await store.save(voices)
-        XCTAssertEqual(try await store.voices(), voices)
+        let savedVoices = try await store.voices()
+        XCTAssertEqual(savedVoices, voices)
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.voicesURL.path))
     }
 
