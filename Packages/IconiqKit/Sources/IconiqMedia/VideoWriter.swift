@@ -216,8 +216,7 @@ public final class VideoWriter: @unchecked Sendable {
 
     private func audioFormatDescription(format: AVAudioFormat) -> CMAudioFormatDescription? {
         var description: CMAudioFormatDescription?
-        var asbd = format.streamDescription
-        let status = CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0,
+        let status = CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: format.streamDescription, layoutSize: 0,
                                                     layout: nil, magicCookieSize: 0, magicCookie: nil,
                                                     extensions: nil, formatDescriptionOut: &description)
         guard status == noErr else { return nil }
@@ -234,19 +233,17 @@ public final class VideoWriter: @unchecked Sendable {
                                                  blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
                                                  dataLength: bytes, flags: 0, blockBufferOut: &blockBuffer) == noErr,
               let blockBuffer else { return nil }
-        var totalLength = 0
         let appendStatus = CMBlockBufferAppendMemoryBlock(blockBuffer, memoryBlock: channelData[0],
                                                           blockLength: bytes, externalReferenceSource: nil,
-                                                          externalReferenceDeallocator: nil, externalReferenceObject: nil,
-                                                          offsetToData: 0, dataLength: bytes, totalLength: &totalLength)
+                                                          externalReferenceDeallocator: nil, externalReferenceObject: nil)
         guard appendStatus == noErr else { return nil }
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTime, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         let status = CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
                                           makeDataReadyCallback: nil, refcon: nil,
                                           formatDescription: formatDescription,
-                                          sampleCount: Int(buffer.frameLength), sampleTimingEntriesCount: 1,
-                                          sampleTimingEntries: &timing, sampleSizeEntryCount: 0,
+                                          sampleCount: Int(buffer.frameLength), sampleTimingEntryCount: 1,
+                                          sampleTimingArray: &timing, sampleSizeEntryCount: 0,
                                           sampleSizeArray: nil, sampleBufferOut: &sampleBuffer)
         guard status == noErr else { return nil }
         return sampleBuffer
