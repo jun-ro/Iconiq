@@ -132,17 +132,17 @@ final class LabViewModel: ObservableObject {
 
     static func findCrashWarning(in logURL: URL) -> String? {
         guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
-        var open: [String: String] = [:]
-        for line in text.split(separator: "\n") {
+        var open: [String: (line: Int, text: String)] = [:]
+        for (index, line) in text.split(separator: "\n").enumerated() {
             let parts = line.split(separator: " ")
             guard parts.count >= 2 else { continue }
             if parts[0] == "START" {
-                open[String(parts[1])] = String(line)
+                open[String(parts[1])] = (index, String(line))
             } else if parts[0] == "END" {
                 open.removeValue(forKey: String(parts[1]))
             }
         }
-        guard let last = open.values.last else { return nil }
+        guard let last = open.values.max(by: { $0.line < $1.line })?.text else { return nil }
         return "Last run stopped during: \(last)\nIf the app crashed or was killed, that step is the prime suspect (often out-of-memory). Results so far are in the step log."
     }
 
