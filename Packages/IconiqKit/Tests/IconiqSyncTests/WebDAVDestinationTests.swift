@@ -58,7 +58,7 @@ final class WebDAVDestinationTests: XCTestCase {
         XCTAssertTrue(StubURLProtocol.requests().isEmpty)
     }
 
-    func testOfflineIsUnreachable() async {
+    func testOfflineIsUnreachable() async throws {
         let dest = destination(putError: URLError(.notConnectedToInternet))
         let file = try tempFile(contents: "hello")
         do { try await dest.upload(file, to: "Iconiq/session/transcript.txt"); XCTFail("expected throw") }
@@ -85,7 +85,7 @@ final class WebDAVDestinationTests: XCTestCase {
         XCTAssertFalse(requests.map(\.method).contains("DELETE"))
     }
 
-    func testInterruptedPutNeverMovesOverOldCopy() async {
+    func testInterruptedPutNeverMovesOverOldCopy() async throws {
         let dest = destination(statusForPut: 500)
         do {
             let file = try tempFile(contents: "partial")
@@ -97,7 +97,7 @@ final class WebDAVDestinationTests: XCTestCase {
         XCTAssertFalse(StubURLProtocol.methods().contains("DELETE"))
     }
 
-    func testPut401DoesNotMoveAndIsUnauthorized() async {
+    func testPut401DoesNotMoveAndIsUnauthorized() async throws {
         let dest = destination(statusForPut: 401)
         do {
             let file = try tempFile(contents: "x")
@@ -108,7 +108,7 @@ final class WebDAVDestinationTests: XCTestCase {
         XCTAssertFalse(StubURLProtocol.methods().contains("MOVE"))
     }
 
-    func testPut507IsStorageFull() async {
+    func testPut507IsStorageFull() async throws {
         let dest = destination(statusForPut: 507)
         do {
             let file = try tempFile(contents: "x")
