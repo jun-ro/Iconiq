@@ -90,12 +90,14 @@ final class InstallerTests: XCTestCase {
         let installer = FluidAudioModelInstaller(spec: makeSpec(probe: probe), downloader: FakeDownloader(files: fakeFiles()), defaults: defaults)
         try await installer.install(allowCellular: true) { _ in }
         XCTAssertEqual(probe.callCount, 1)
-        XCTAssertTrue(await installer.isInstalled())
+        let installed = await installer.isInstalled()
+        XCTAssertTrue(installed)
 
         // A fresh installer (new launch, same defaults) must not re-run it.
         let probe2 = ProbeCounter()
         let relaunched = FluidAudioModelInstaller(spec: makeSpec(probe: probe2), downloader: FakeDownloader(files: fakeFiles()), defaults: defaults)
-        XCTAssertTrue(await relaunched.isInstalled())
+        let relaunchedInstalled = await relaunched.isInstalled()
+        XCTAssertTrue(relaunchedInstalled)
         try await relaunched.install(allowCellular: true) { _ in }
         XCTAssertEqual(probe2.callCount, 0)
     }
@@ -107,7 +109,8 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(probe.callCount, 1)
 
         let installerV2 = FluidAudioModelInstaller(spec: makeSpec(probe: probe, version: "v2"), downloader: FakeDownloader(files: fakeFiles()), defaults: defaults)
-        XCTAssertFalse(await installerV2.isInstalled())
+        let v2Installed = await installerV2.isInstalled()
+        XCTAssertFalse(v2Installed)
         try await installerV2.install(allowCellular: true) { _ in }
         XCTAssertEqual(probe.callCount, 2)
     }
@@ -125,7 +128,8 @@ final class InstallerTests: XCTestCase {
             XCTFail("wrong error: \(error)")
         }
         XCTAssertFalse(installer.hasVerifiedFiles())
-        XCTAssertFalse(await installer.isInstalled())
+        let stillInstalled = await installer.isInstalled()
+        XCTAssertFalse(stillInstalled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("plain.txt").path))
     }
 
@@ -160,9 +164,11 @@ final class InstallerTests: XCTestCase {
         let probe = ProbeCounter()
         let installer = FluidAudioModelInstaller(spec: makeSpec(probe: probe), downloader: FakeDownloader(files: fakeFiles()), defaults: defaults)
         try await installer.install(allowCellular: true) { _ in }
-        XCTAssertTrue(await installer.isInstalled())
+        let installedBeforeRemove = await installer.isInstalled()
+        XCTAssertTrue(installedBeforeRemove)
         try await installer.remove()
-        XCTAssertFalse(await installer.isInstalled())
+        let installedAfterRemove = await installer.isInstalled()
+        XCTAssertFalse(installedAfterRemove)
     }
 }
 
