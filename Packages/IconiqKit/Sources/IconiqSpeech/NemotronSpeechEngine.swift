@@ -9,13 +9,11 @@ actor FluidNemotronBackend: NemotronSegmentBackend {
     private let manager: StreamingNemotronAsrManager
 
     init(modelsDirectory: URL) async throws {
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuAndNeuralEngine
-        self.manager = StreamingNemotronAsrManager(configuration: configuration, requestedChunkSize: .ms560)
-        // Load the installer-verified local copy. Loading by URL avoids
-        // FluidAudio's downloader (which cannot honour allowCellular)
-        // and works offline.
-        try await manager.loadModels(from: modelsDirectory)
+        // `.cpuAndNeuralEngine` first (time-limited), then `.cpuOnly`.
+        // Loading by directory avoids FluidAudio's downloader (which
+        // cannot honour allowCellular) and works offline.
+        let loaded = try await NemotronLoader.loadManager(directory: modelsDirectory)
+        self.manager = loaded.manager
     }
 
     func process(samples: [Float]) async throws {
@@ -104,7 +102,8 @@ public actor NemotronSpeechEngine: SpeechEngine {
             // Loading runs FluidAudio's encoder probe, so a successful
             // load is a real device test (relevant on A16). Failures
             // surface as `.modelFailed` so the app can fall back to
-            // Apple speech without losing audio.
+            // surface cleanly; recording continues into the safety file.
+            // (Apple speech is a manual choice only, never automatic.)
             backend = try await makeBackend()
         } catch is CancellationError {
             throw CancellationError()

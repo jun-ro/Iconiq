@@ -17,9 +17,13 @@ public struct SegmentWord: Equatable, Sendable {
 }
 
 /// The streaming backend the rollover controller drives. Kept deliberately
-/// small so the controller can be unit-tested with a fake; the real conformer
-/// wraps FluidAudio's `StreamingNemotronAsrManager`.
-public protocol NemotronSegmentBackend: Sendable {
+/// small and internal so the controller can be unit-tested with a fake and
+/// so a future Parakeet Unified fp16 streaming backend (which would adapt
+/// `StreamingUnifiedAsrManager.consumeWordTimings()`) can be added behind
+/// the same protocol later. The real conformer wraps FluidAudio's
+/// `StreamingNemotronAsrManager`. That future backend is intentionally not
+/// built now.
+protocol NemotronSegmentBackend: Sendable {
     /// Feed 16 kHz mono samples. The backend may buffer internally.
     func process(samples: [Float]) async throws
     /// Live words for the current segment, relative to the segment start.
@@ -33,7 +37,7 @@ public protocol NemotronSegmentBackend: Sendable {
     func release() async
 }
 
-public extension NemotronSegmentBackend {
+extension NemotronSegmentBackend {
     func release() async {}
 }
 

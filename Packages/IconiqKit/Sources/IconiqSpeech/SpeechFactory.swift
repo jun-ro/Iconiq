@@ -8,10 +8,14 @@ import Speech
 /// model or a microphone is created lazily by the returned values; nothing
 /// here downloads or records.
 public enum SpeechFactory {
-    /// Makes a speech engine for an engine id. The Apple engine requires
-    /// iOS 26 at runtime; on older systems use `.nemotron`.
+    /// Makes a speech engine for an engine id. Nemotron is the default on
+    /// every device. Apple speech is a manual Settings choice only (it
+    /// requires iOS 26 at runtime) and is never selected automatically;
+    /// asking for it below iOS 26 falls back to Nemotron.
     public static func makeEngine(_ id: SpeechEngineID) -> any SpeechEngine {
         switch id {
+        case .nemotron:
+            return NemotronSpeechEngine()
         case .apple:
             if #available(iOS 26, *) {
                 #if canImport(Speech)
@@ -19,18 +23,13 @@ public enum SpeechFactory {
                 #endif
             }
             return NemotronSpeechEngine()
-        case .nemotron:
-            return NemotronSpeechEngine()
         }
     }
 
-    /// Apple speech is the default on iOS 26+ where the device supports
-    /// it; Nemotron is the default (and only) option below iOS 26.
+    /// Nemotron on every device. Apple speech is never the automatic
+    /// default and never an automatic fallback.
     public static func recommendedDefaultID() -> SpeechEngineID {
-        if isAppleSpeechSupportedByDevice() {
-            return .apple
-        }
-        return .nemotron
+        .nemotron
     }
 
     /// Whether the engine can be used on this device right now.
@@ -61,11 +60,11 @@ public enum SpeechFactory {
         #endif
     }
 
-    /// All model installers provided by this module, in display order.
+    /// All model installers provided by this module, Nemotron first.
     public static func allInstallers() -> [any ModelInstalling] {
         [
-            AppleSpeechInstaller(),
             NemotronInstaller(),
+            AppleSpeechInstaller(),
             SpeakerFocusInstaller(),
             VoiceMatchInstaller(),
         ]

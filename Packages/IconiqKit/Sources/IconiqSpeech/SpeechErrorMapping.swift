@@ -39,9 +39,10 @@ public enum SpeechErrorMapping {
     }
 
     /// `prepare()` failures surface as `.modelFailed` (except a genuinely
-    /// missing download, which stays `.modelMissing`) so the app can fall
-    /// back to Apple speech without losing audio. Cancellation is the
-    /// caller's to rethrow before calling this.
+    /// missing download, which stays `.modelMissing`) so the app can mark
+    /// the engine failed and keep recording into the safety file. Apple
+    /// speech is a manual choice only, never an automatic fallback.
+    /// Cancellation is the caller's to rethrow before calling this.
     public static func asPrepareFailure(_ error: Error) -> SpeechError {
         if let speechError = error as? SpeechError {
             switch speechError {

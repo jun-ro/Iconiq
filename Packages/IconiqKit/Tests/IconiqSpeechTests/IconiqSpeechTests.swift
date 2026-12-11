@@ -378,13 +378,13 @@ final class SpeechFactoryTests: XCTestCase {
         XCTAssertEqual(SpeechFactory.makeEngine(.apple).id, .apple)
     }
 
-    func testRecommendedDefaultIsAnEngine() {
-        XCTAssertTrue([SpeechEngineID.apple, .nemotron].contains(SpeechFactory.recommendedDefaultID()))
+    func testRecommendedDefaultIsAlwaysNemotron() {
+        XCTAssertEqual(SpeechFactory.recommendedDefaultID(), .nemotron)
     }
 
     func testAllInstallersCoverSpeechModels() {
         let models = SpeechFactory.allInstallers().map(\.model)
-        XCTAssertEqual(models, [.appleSpeech, .nemotronSpeech, .speakerFocus, .voiceMatch])
+        XCTAssertEqual(models, [.nemotronSpeech, .appleSpeech, .speakerFocus, .voiceMatch])
     }
 
     func testModuleNamespaceExists() {

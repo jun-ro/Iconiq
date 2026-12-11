@@ -1,4 +1,3 @@
-import CoreML
 import FluidAudio
 import Foundation
 import IconiqCore
@@ -179,12 +178,10 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
 /// each function and are released when it returns.
 enum FluidModelSelfTest {
     static func nemotron(root: URL) async throws {
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuAndNeuralEngine
-        let manager = StreamingNemotronAsrManager(configuration: configuration, requestedChunkSize: .ms560)
+        // `.cpuAndNeuralEngine` first with a time limit, then `.cpuOnly`;
         // `loadModels(from:)` itself probes the int8 encoder with non-zero
         // input and throws if it cannot instantiate on this chip.
-        try await manager.loadModels(from: root)
+        let (manager, _) = try await NemotronLoader.loadManager(directory: root)
         guard let silence = PCMBufferFactory.makeBuffer(samples: [Float](repeating: 0, count: 16_000)) else {
             await manager.cleanup()
             throw SpeechError.modelFailed("Nemotron self-test failed")
@@ -259,7 +256,7 @@ public final class NemotronInstaller: ModelInstalling, @unchecked Sendable {
                     return "encoder/" + tail
                 },
             ],
-            version: "nemotron-streaming-en-0.6b-560ms-encoder-v2",
+            version: NemotronInstaller.modelVersion,
             failureMessage: "Nemotron speech model does not run on this device",
             selfTest: { try await FluidModelSelfTest.nemotron(root: root) })
         self.base = FluidAudioModelInstaller(spec: spec, downloader: downloader)
@@ -278,6 +275,9 @@ public final class NemotronInstaller: ModelInstalling, @unchecked Sendable {
     static func rootDirectory(modelsBase: URL) -> URL {
         modelsBase.appendingPathComponent("nemotron-streaming/560ms", isDirectory: true)
     }
+
+    /// Model build identity; also keys the compute-units diagnostics.
+    static let modelVersion = "nemotron-streaming-en-0.6b-560ms-encoder-v2"
 }
 
 // MARK: - Nemotron-3 diarizer (speaker focus)

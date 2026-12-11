@@ -17,8 +17,15 @@ import IconiqCore
 /// - interruptions, route changes, engine configuration changes and media
 ///   services resets stop/restart the engine and surface as events.
 ///
-/// If `audioFileURL` is given, converted audio is also written there as
-/// small AAC. A file failure disables file writing only; capture continues.
+/// Safety audio: when a URL is given, converted audio is always written
+/// there too, independently of any speech engine, so a failed engine (or
+/// an app crash) never loses the recording. The container is
+/// crash-tolerant: a `.caf` URL gets one linear-PCM CAF file (readable up
+/// to the last complete packet after a crash); any other URL is treated
+/// as a directory receiving rolling 30-second AAC segments
+/// (`segment-000000.m4a`, …), each closed before the next begins, so a
+/// crash loses at most the open segment. A file failure disables file
+/// writing only; capture continues.
 public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     /// Maximum buffers waiting for conversion (roughly a few seconds).
     static let maxQueuedBuffers = 32
@@ -26,6 +33,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     static let levelEverySamples = 800
 
     private let audioFileURL: URL?
+    private let safetyWriter: SafetyAudioWriter?
     private let lock = NSLock()
 
     private var engine = AVAudioEngine()
@@ -37,8 +45,6 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private var wasRunningBeforeInterruption = false
     private var clock = SampleClock()
     private var samplesSinceLevel = 0
-    private var audioFile: AVAudioFile?
-    private var fileWritingDisabled = false
     private var queuedBuffers: [AVAudioPCMBuffer] = []
     private var observers: [NSObjectProtocol] = []
 
@@ -46,6 +52,12 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
 
     public init(audioFileURL: URL? = nil) {
         self.audioFileURL = audioFileURL
+        self.safetyWriter = audioFileURL.map { SafetyAudioWriter(url: $0) }
+    }
+
+    /// Safety audio into rolling 30-second AAC segments in a directory.
+    public convenience init(safetyAudioDirectory: URL) {
+        self.init(audioFileURL: safetyAudioDirectory)
     }
 
     // MARK: - AudioCapturing
@@ -130,15 +142,9 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             NotificationCenter.default.removeObserver(observer)
         }
         convertQueue.sync {
-            if let audioFile = self.audioFile {
-                self.audioFile = nil
-                _ = audioFile
-            }
+            self.safetyWriter?.close()
             self.queuedBuffers.removeAll()
         }
-        lock.lock()
-        fileWritingDisabled = audioFileURL != nil
-        lock.unlock()
         continuation?.finish()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -187,7 +193,6 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             self?.handleTap(buffer: buffer)
         }
         converter.reset()
-        openAudioFileIfNeeded()
         try engine.start()
     }
 
@@ -280,7 +285,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             _ = continuation?.yield(.level(AudioMath.level(for: samples)))
         }
 
-        writeToAudioFile(samples: samples)
+        safetyWriter?.write(samples: samples, startSample: start)
     }
 
     private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -300,58 +305,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         return copy
     }
 
-    // MARK: - Optional AAC file
-
-    private func openAudioFileIfNeeded() {
-        guard let audioFileURL else { return }
-        lock.lock()
-        if fileWritingDisabled || audioFile != nil {
-            lock.unlock()
-            return
-        }
-        lock.unlock()
-
-        convertQueue.async { [weak self] in
-            guard let self else { return }
-            guard let format = Mono16kConverter.outputFormat else { return }
-            do {
-                let directory = audioFileURL.deletingLastPathComponent()
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let settings: [String: Any] = [
-                    AVAudioFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVAudioSampleRateKey: 16_000,
-                    AVAudioNumberOfChannelsKey: 1,
-                    AVAudioEncoderBitRatePerChannelKey: 32_000,
-                ]
-                let file = try AVAudioFile(forWriting: audioFileURL, settings: settings, commonFormat: .float32, interleaved: false)
-                _ = format
-                self.lock.lock()
-                self.audioFile = file
-                self.lock.unlock()
-            } catch {
-                // Losing the optional audio file must never stop capture.
-                self.lock.lock()
-                self.fileWritingDisabled = true
-                self.lock.unlock()
-            }
-        }
-    }
-
-    private func writeToAudioFile(samples: [Float]) {
-        lock.lock()
-        let file = audioFile
-        let disabled = fileWritingDisabled
-        lock.unlock()
-        guard !disabled, let file, let buffer = PCMBufferFactory.makeBuffer(samples: samples) else { return }
-        do {
-            try file.write(from: buffer)
-        } catch {
-            lock.lock()
-            fileWritingDisabled = true
-            audioFile = nil
-            lock.unlock()
-        }
-    }
+    // MARK: - Safety audio (see SafetyAudioWriter below)
 
     // MARK: - Notifications
 
@@ -456,5 +410,121 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         lock.unlock()
         _ = continuation?.yield(.routeChanged("mediaServicesReset"))
         recreateEngine()
+    }
+}
+
+/// Crash-tolerant safety audio writer. Called from the capture conversion
+/// queue only. A `.caf` URL produces a single linear-PCM CAF file; any
+/// other URL is a directory for rolling 30-second AAC segments. Completed
+/// segments are closed files; a crash loses at most the open segment.
+/// Any failure disables writing (capture continues).
+final class SafetyAudioWriter: @unchecked Sendable {
+    static let segmentSeconds: TimeInterval = 30
+    static let segmentSamples = Int(segmentSeconds) * AudioChunk.sampleRate
+
+    private let url: URL
+    private let isCAF: Bool
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var segmentIndex = 0
+    private var samplesInSegment = 0
+    private var disabled = false
+
+    init(url: URL) {
+        self.url = url
+        self.isCAF = url.pathExtension.lowercased() == "caf"
+    }
+
+    /// Segment index that would contain an absolute start sample.
+    static func segmentIndex(forStartSample startSample: Int64) -> Int {
+        Int(max(0, startSample) / Int64(segmentSamples))
+    }
+
+    static func segmentName(index: Int) -> String {
+        String(format: "segment-%06d.m4a", index)
+    }
+
+    /// Ordered segment files in a safety directory (completed and open).
+    static func segmentURLs(in directory: URL) -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return [] }
+        return items.filter { $0.lastPathComponent.hasPrefix("segment-") && $0.pathExtension == "m4a" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func write(samples: [Float], startSample: Int64) {
+        guard !samples.isEmpty else { return }
+        lock.lock()
+        if disabled {
+            lock.unlock()
+            return
+        }
+        do {
+            if file == nil {
+                file = try openNext()
+                samplesInSegment = 0
+            }
+            guard let file, let buffer = makeBuffer(samples: samples, format: file.processingFormat) else {
+                disabled = true
+                lock.unlock()
+                return
+            }
+            try file.write(from: buffer)
+            samplesInSegment += samples.count
+            if !isCAF, samplesInSegment >= Self.segmentSamples {
+                self.file = nil
+                segmentIndex += 1
+                samplesInSegment = 0
+            }
+        } catch {
+            disabled = true
+            file = nil
+        }
+        lock.unlock()
+    }
+
+    func close() {
+        lock.lock()
+        file = nil
+        lock.unlock()
+    }
+
+    private func openNext() throws -> AVAudioFile {
+        if isCAF {
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let settings: [String: Any] = [
+                AVAudioFormatIDKey: kAudioFormatLinearPCM,
+                AVAudioSampleRateKey: 16_000,
+                AVAudioNumberOfChannelsKey: 1,
+                AVAudioLinearPCMBitDepthKey: 16,
+                AVAudioLinearPCMIsFloatKey: false,
+                AVAudioLinearPCMIsBigEndianKey: false,
+            ]
+            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .int16, interleaved: false)
+        } else {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let segmentURL = url.appendingPathComponent(Self.segmentName(index: segmentIndex))
+            let settings: [String: Any] = [
+                AVAudioFormatIDKey: kAudioFormatMPEG4AAC,
+                AVAudioSampleRateKey: 16_000,
+                AVAudioNumberOfChannelsKey: 1,
+                AVAudioEncoderBitRatePerChannelKey: 32_000,
+            ]
+            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .float32, interleaved: false)
+        }
+    }
+
+    private func makeBuffer(samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        if format.commonFormat == .int16 {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))) else { return nil }
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            guard let channel = buffer.int16ChannelData else { return nil }
+            for (index, sample) in samples.enumerated() {
+                let clamped = max(-1, min(1, sample))
+                channel[0][index] = Int16(clamped * 32767)
+            }
+            return buffer
+        }
+        return PCMBufferFactory.makeBuffer(samples: samples)
     }
 }

@@ -68,7 +68,7 @@ public struct SampleQueue: Equatable, Sendable {
 /// after drops. Dropped frames are recorded as breakpoints at the fed
 /// index from which they are missing; a frame's absolute index is its fed
 /// index plus every drop recorded at or before it.
-public struct FrameRebaser: Equatable, Sendable {
+public struct FrameRebaser: Sendable {
     public private(set) var droppedFrames: Int = 0
     private var breakpoints: [(fedIndex: Int, offset: Int)] = [(fedIndex: 0, offset: 0)]
 
