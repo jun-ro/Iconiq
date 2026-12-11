@@ -54,7 +54,7 @@ for demo in "${DEMOS[@]}"; do
       echo "warning: launch failed for --demo $demo (attempt $attempt)" >&2
       continue
     fi
-    sleep 4
+    sleep 7
     if xcrun simctl io "$UDID" screenshot --type=png "$SCREENSHOT_DIR/$demo.png"; then
       shot_ok=1
       break
