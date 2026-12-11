@@ -137,8 +137,9 @@ enum DemoContent {
     ]
 
     static func segments(count: Int) -> [TranscriptSegment] {
-        var time: TimeInterval = 0
+        let starts: [TimeInterval] = [192, 300, 700, 760, 840]
         return sentences.prefix(count).enumerated().map { index, item in
+            var time = starts[min(index, starts.count - 1)]
             let words = item.text.split(separator: " ").map { String($0) }
             let segment = TranscriptSegment(id: index, words: words.enumerated().map { wi, w in
                 let start = time
@@ -146,7 +147,6 @@ enum DemoContent {
                 time = end
                 return TranscriptWord(text: w, start: start, end: end, speaker: .slot(item.slot))
             })
-            time += 0.75
             return segment
         }
     }
@@ -161,7 +161,7 @@ enum DemoContent {
             NoteSection(id: "s2", title: "Worked example", bullets: [
                 NoteBullet(id: "b4", text: "1 in 100 people has the disease", sources: [2]),
                 NoteBullet(id: "b5", text: "Most people tested are healthy", sources: [3]),
-                NoteBullet(id: "b6", text: "A positive test means about a 1 in 6 chance: $P(D|+) = \\frac{9}{9+99} = 0.9\\times10^{-1}$", sources: [4]),
+                NoteBullet(id: "b6", text: "A positive test means about a 1 in 12 chance: $P(D|+) = \\frac{0.9}{0.9+9.9}$", sources: [4]),
             ]),
         ], coveredThrough: 4)
     }

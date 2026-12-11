@@ -30,7 +30,7 @@ struct LiveTranscriptView: View {
                 .mask(
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.28),
+                        .init(color: .black, location: 0.16),
                         .init(color: .black, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 )

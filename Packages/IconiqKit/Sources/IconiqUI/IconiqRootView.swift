@@ -22,6 +22,7 @@ public struct IconiqRootView: View {
         var initial: RootRoute = .recording
         var sheet: SheetKind = .none
         switch screen {
+        case .empty: initial = .sessions
         case .settings: initial = .settings
         case .media:
             if let id = app.sessions.first(where: { $0.phase == .ready })?.id ?? app.sessions.first?.id {
