@@ -142,7 +142,7 @@ public final class GoogleAuth: @unchecked Sendable {
                 guard let token = cachedAccessToken else { return nil }
                 return (token, cachedExpiry)
             }
-            if let (token, expiry), let expiry, expiry > now() {
+            if let (token, expiryOptional) = cached, let expiry = expiryOptional, expiry > now() {
                 return token
             }
         }
