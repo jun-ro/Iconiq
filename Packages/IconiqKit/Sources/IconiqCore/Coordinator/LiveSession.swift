@@ -202,6 +202,8 @@ public final class LiveSession: LiveSessionControlling {
     // Testable counters (internal on purpose).
     var droppedSpeechChunkCount = 0
     var droppedTrackerChunkCount = 0
+    var bufferedAudioSampleCount: Int { ring.samples.count }
+    var recentSegmentCountForVoice: Int { recentSegments.count }
     let pipeline = SegmentPipeline()
 
     private let deps: AppDependencies
