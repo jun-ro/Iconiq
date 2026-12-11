@@ -200,6 +200,13 @@ enum PlainError {
         if let e = error as? SpeechError { return text(e) }
         if let e = error as? LLMError { return text(e) }
         if let e = error as? SyncError { return text(e) }
+        if let e = error as? CoordinatorError {
+            switch e {
+            case .sessionAlreadyLive: return "A lecture is already recording."
+            case .notEnoughCleanSpeech: return "Not enough clear speech from this person yet. Try again in a minute."
+            }
+        }
+        if let message = (error as? LocalizedError)?.errorDescription { return message }
         return "Something went wrong. Try again."
     }
     static func text(_ e: SpeechError) -> String {
@@ -227,7 +234,7 @@ enum PlainError {
         switch e {
         case .notConfigured: return "Sync is not set up yet. Fill in the folder details, then tap Test."
         case .insecureAddress: return "The address must start with https. Fix it, then tap Test."
-        case .unauthorized: return "The folder name or password was refused. Check them, then tap Test."
+        case .unauthorized: return "The user name or password was refused. Check them, then tap Test."
         case .unreachable: return "That computer is not reachable. Wake it, check Tailscale, then tap Test."
         case .storageFull: return "The sync folder is full. Free space there, then tap Test."
         case .server(let s): return "The sync server had an error (\(s)). Tap Test again."
@@ -254,9 +261,16 @@ enum ProviderDefaults {
     static func baseURL(for preset: ProviderSettings.Preset) -> URL {
         switch preset {
         case .openCodeGo: return url("https://opencode.ai/inference/go/openai/v1")
-        case .openCodeZen: return url("https://opencode.ai/zen/v1")
+        case .openCodeZen: return url("https://opencode.ai/inference/openai/v1")
         case .openRouter: return url("https://openrouter.ai/api/v1")
-        case .custom: return url("https://example.com/v1")
+        case .custom: return url("https://your-server.example/v1")
+        }
+    }
+    static func model(for preset: ProviderSettings.Preset) -> String {
+        switch preset {
+        case .openCodeGo, .openCodeZen: return "deepseek-v4.1-flash"
+        case .openRouter: return "openai/gpt-4o-mini"
+        case .custom: return ""
         }
     }
     static func displayName(for preset: ProviderSettings.Preset) -> String {
@@ -280,6 +294,9 @@ enum LatexConverter {
         "\\times": "×", "\\cdot": "·", "\\div": "÷", "\\leq": "≤", "\\geq": "≥", "\\neq": "≠",
         "\\infty": "∞", "\\approx": "≈", "\\pm": "±", "\\rightarrow": "→", "\\leftarrow": "←",
         "\\Rightarrow": "⇒", "\\Leftrightarrow": "⇔", "\\sum": "∑", "\\prod": "∏", "\\int": "∫",
+        "\\le": "≤", "\\ge": "≥", "\\ne": "≠", "\\to": "→", "\\in": "∈", "\\mid": "|", "\\partial": "∂",
+        "\\nabla": "∇", "\\cup": "∪", "\\cap": "∩", "\\subset": "⊂", "\\forall": "∀", "\\exists": "∃",
+        "\\neg": "¬", "\\ldots": "…", "\\cdots": "⋯", "\\dots": "…", "\\left": "", "\\right": "", "\\quad": " ", "\\qquad": "  ",
         "\\sqrt": "√", "\\degree": "°", "\\percent": "%", "\\euro": "€", "\\pound": "£",
     ]
     private static let superscripts: [Character: Character] = [
@@ -292,25 +309,45 @@ enum LatexConverter {
         "m": "ₘ", "n": "ₙ", "o": "ₒ", "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ",
     ]
 
+    /// Longest first, so `\\leftarrow` is not read as `\\left` or `\\le`.
+    private static let orderedSymbols = symbols.sorted { $0.key.count > $1.key.count }
+
+    /// Converts only the parts marked as maths, so "$5 and $10" stays money.
     static func convert(_ input: String) -> String {
+        let pattern = #"\$\$(.+?)\$\$|\$(?!\s)([^$]+?)(?<!\s)\$(?!\d)|\\\((.+?)\\\)|\\\[(.+?)\\\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
+        let whole = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: whole.length))
+        if matches.isEmpty {
+            // Some models forget the dollar signs.
+            let looksLikeMaths = input.contains("\\") || input.range(of: #"[\^_]\{|\^\w"#, options: .regularExpression) != nil
+            return looksLikeMaths ? math(input) : input
+        }
+        var out = ""
+        var position = 0
+        for match in matches {
+            out += whole.substring(with: NSRange(location: position, length: match.range.location - position))
+            for group in 1...4 where match.range(at: group).location != NSNotFound {
+                out += math(whole.substring(with: match.range(at: group)))
+            }
+            position = match.range.location + match.range.length
+        }
+        return out + whole.substring(from: position)
+    }
+
+    private static func math(_ input: String) -> String {
         var s = input
-        s = s.replacingOccurrences(of: "$$", with: "")
-        s = s.replacingOccurrences(of: "$", with: "")
         s = processFractions(s)
         s = processDelimited(s, command: "\\sqrt") { "√(" + $0 + ")" }
         s = processDelimited(s, command: "\\text") { $0 }
         s = processDelimited(s, command: "\\operatorname") { $0 }
         s = processScripts(s)
-        for (cmd, sym) in symbols where cmd != "\\sqrt" {
+        for (cmd, sym) in orderedSymbols where cmd != "\\sqrt" {
             s = s.replacingOccurrences(of: cmd, with: sym)
         }
-        s = s.replacingOccurrences(of: "\\left", with: "")
-        s = s.replacingOccurrences(of: "\\right", with: "")
         s = s.replacingOccurrences(of: "\\,", with: " ")
         s = s.replacingOccurrences(of: "\\;", with: " ")
         s = s.replacingOccurrences(of: "\\:", with: " ")
-        s = s.replacingOccurrences(of: "\\quad", with: " ")
-        s = s.replacingOccurrences(of: "\\qquad", with: "  ")
         s = s.replacingOccurrences(of: "\\!", with: "")
         s = s.replacingOccurrences(of: "~", with: " ")
         s = s.replacingOccurrences(of: "{", with: "")
@@ -337,8 +374,8 @@ enum LatexConverter {
             guard let (num, afterNum) = readGroup(result, from: after),
                   let (den, afterDen) = readGroup(result, from: afterNum) else { break }
             let needsParens: (String) -> Bool = { t in t.contains(where: { "+-*/= ".contains($0) }) }
-            let n = needsParens(num) ? "(\(convert(num)))" : convert(num)
-            let d = needsParens(den) ? "(\(convert(den)))" : convert(den)
+            let n = needsParens(num) ? "(\(math(num)))" : math(num)
+            let d = needsParens(den) ? "(\(math(den)))" : math(den)
             result.replaceSubrange(range.lowerBound..<afterDen, with: "\(n)⁄\(d)")
         }
         return result
@@ -348,7 +385,7 @@ enum LatexConverter {
         var result = s
         while let range = result.range(of: command) {
             guard let (inner, after) = readGroup(result, from: range.upperBound) else { break }
-            result.replaceSubrange(range.lowerBound..<after, with: wrap(convert(inner)))
+            result.replaceSubrange(range.lowerBound..<after, with: wrap(math(inner)))
         }
         return result
     }

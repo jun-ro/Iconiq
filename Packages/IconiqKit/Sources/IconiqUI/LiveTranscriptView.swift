@@ -22,6 +22,10 @@ struct LiveTranscriptView: View {
                             segmentRow(segment, isCurrent: index == segments.count - 1, showPartial: index == segments.count - 1)
                                 .id(segment.id)
                         }
+                        // The first words arrive before any segment is settled.
+                        if segments.isEmpty, live, !partialText.isEmpty {
+                            Text(partialText).font(IQ.liveText).foregroundStyle(IQ.cream.opacity(0.38))
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
@@ -45,6 +49,9 @@ struct LiveTranscriptView: View {
                 .onAppear { scrollToLatest(proxy, animated: false) }
                 .onChange(of: segments.count) { _, _ in
                     if follow.isFollowing { scrollToLatest(proxy, animated: !reduceMotion) }
+                }
+                .onChange(of: follow.isFollowing) { _, following in
+                    if following { scrollToLatest(proxy, animated: !reduceMotion) }
                 }
                 .onChange(of: partialText) { _, _ in
                     if follow.isFollowing { scrollToLatest(proxy, animated: !reduceMotion) }
@@ -112,6 +119,7 @@ struct TranscriptParagraph: View {
     var segment: TranscriptSegment
     var hidden: Set<Int> = []
     var speakerName: String? = nil
+    var dimmed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -121,6 +129,7 @@ struct TranscriptParagraph: View {
             Text(text).font(IQ.bodyBold).foregroundStyle(IQ.cream).lineSpacing(3)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(dimmed ? 0.4 : 1)
         .accessibilityElement(children: .combine)
     }
 

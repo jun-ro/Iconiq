@@ -21,9 +21,9 @@ struct SessionsView: View {
                         Text("Loading sessions…").font(IQ.bodyBold).foregroundStyle(IQ.muted)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = app.loadError {
+                } else if app.loadError != nil {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(error).font(IQ.bodyBold).foregroundStyle(IQ.softInk)
+                        Text("The list could not be loaded.").font(IQ.bodyBold).foregroundStyle(IQ.softInk)
                         Text("Your recordings are safe. Tap Retry to load the list again.").font(IQ.caption).foregroundStyle(IQ.muted)
                         Button("Retry") { Task { await app.refresh() } }
                             .font(IQ.captionBold).padding(.horizontal, 14).padding(.vertical, 9)
@@ -95,7 +95,7 @@ struct SessionsView: View {
         if app.syncedSessions.contains(meta.id) { parts.append("synced") }
         else {
             switch meta.phase {
-            case .needsNotes: parts.append("Notes waiting for internet")
+            case .needsNotes: parts.append("notes not finished")
             case .needsMedia: parts.append("making video")
             case .recording: parts.append("recording")
             case .ready: break

@@ -14,7 +14,6 @@ public struct IconiqRootView: View {
 
     @State private var route: RootRoute
     @State private var initialSheet: SheetKind = .none
-    @State private var detailCache: [UUID: any SessionDetailControlling] = [:]
 
     public init(app: any AppControlling) {
         self.app = app
@@ -45,33 +44,21 @@ public struct IconiqRootView: View {
                 RecordingView(app: app, stable: stable, initialSheet: initialSheet,
                               onOpenSessions: { route = .sessions },
                               onOpenSettings: { route = .settings },
-                              onFinished: { id in
-                                  if let id { route = .finished(id) }
-                                  else if let first = app.sessions.first { route = .finished(first.id) }
-                              })
+                              onFinished: { id in route = .finished(id) })
             case .sessions:
                 SessionsView(app: app, onClose: { route = .recording }, onOpen: { id in
-                    _ = detail(for: id)
-                    route = .finished(id)
+                    route = app.live?.meta.id == id ? .recording : .finished(id)
                 })
             case .settings:
                 SettingsView(app: app, onClose: { route = .recording })
             case .finished(let id):
-                FinishedView(app: app, detail: detail(for: id), stable: stable,
+                FinishedView(app: app, detail: app.detail(for: id), stable: stable,
                              initialTab: .notes,
                              onBack: { route = .sessions },
                              onOpenSettings: { route = .settings })
             }
         }
-        .dynamicTypeSize(largeText ? .accessibility2 : .large)
+        .transformEnvironment(\.dynamicTypeSize) { if largeText { $0 = .accessibility2 } }
         .preferredColorScheme(.dark)
-    }
-
-    private func detail(for id: UUID) -> any SessionDetailControlling {
-        if let cached = detailCache[id] { return cached }
-        let created = app.detail(for: id)
-        // Cache on the next runloop tick via a detached assignment is not possible in a getter;
-        // DemoApp already caches its own details, and generic coordinators may rebuild cheaply.
-        return created
     }
 }

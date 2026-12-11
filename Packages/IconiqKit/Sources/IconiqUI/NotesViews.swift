@@ -54,6 +54,9 @@ struct SheetShell<Content: View>: View {
                         .frame(height: 20)
                 }
                 .buttonStyle(.plain)
+                .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { value in
+                    if value.translation.height > 40 { onClose() }
+                })
                 .accessibilityLabel("Close")
                 content()
             }

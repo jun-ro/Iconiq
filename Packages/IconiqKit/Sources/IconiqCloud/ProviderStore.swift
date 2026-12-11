@@ -7,6 +7,16 @@ public enum ProviderStoreError: Error, Equatable, Sendable {
     case insecureBaseURL
 }
 
+extension ProviderStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .emptyModel: return "Enter a model name first."
+        case .emptyKey: return "That key is empty."
+        case .insecureBaseURL: return "The base URL must start with https."
+        }
+    }
+}
+
 /// Stores `ProviderSettings` in `UserDefaults` (injected) and the API key
 /// through `SecretStoring`. The key is never written to UserDefaults, a
 /// file, or a log. With nothing saved, `settings()` returns the OpenCode

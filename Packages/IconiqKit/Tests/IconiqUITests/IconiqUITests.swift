@@ -92,6 +92,38 @@ final class IconiqUITests: XCTestCase {
         XCTAssertEqual(LatexConverter.convert("\\frac{a+b}{c}"), "(a+b)⁄c")
     }
 
+    func testMoneyAndPlainTextStayAsWritten() {
+        XCTAssertEqual(LatexConverter.convert("It costs $5 and $10."), "It costs $5 and $10.")
+        XCTAssertEqual(LatexConverter.convert("Use snake_case and {braces} ~ here"), "Use snake_case and {braces} ~ here")
+        XCTAssertEqual(LatexConverter.convert("So $x^2$ costs $5"), "So x² costs $5")
+    }
+
+    func testLongCommandsAreNotCutShort() {
+        XCTAssertEqual(LatexConverter.convert("$a \\leftarrow b \\le c$"), "a ← b ≤ c")
+        XCTAssertEqual(LatexConverter.convert("$\\left(x\\right)$"), "(x)")
+    }
+
+    @MainActor
+    func testSmootherGlidesToTheLevel() {
+        let smoother = LevelSmoother()
+        _ = smoother.value(toward: 0, at: 0)
+        let first = smoother.value(toward: 1, at: 0.03)
+        XCTAssertGreaterThan(first, 0.1)
+        XCTAssertLessThan(first, 0.9)
+        XCTAssertEqual(smoother.value(toward: 1, at: 2), 1, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testChangingProviderClearsWhatBelongsToTheOldOne() {
+        let model = SettingsModel()
+        model.hasKey = true
+        model.model = "old"
+        model.selectPreset(.openRouter)
+        XCTAssertFalse(model.hasKey)
+        XCTAssertEqual(model.model, ProviderDefaults.model(for: .openRouter))
+        XCTAssertTrue(model.baseURLText.contains("openrouter"))
+    }
+
     func testLatexSymbolsAndRoots() {
         XCTAssertEqual(LatexConverter.convert("\\alpha \\times 2 \\leq 3"), "α × 2 ≤ 3")
         XCTAssertEqual(LatexConverter.convert("\\sqrt{4}"), "√(4)")

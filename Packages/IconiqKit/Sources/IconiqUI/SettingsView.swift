@@ -13,6 +13,8 @@ final class SettingsModel {
     var wifiOnly = true
     var includeVideos = true
     var syncMessage: String? = nil
+    var syncStatus: SyncStatus = .off
+    var googleClientID = ""
 
     var preset: ProviderSettings.Preset = .openCodeGo
     var baseURLText = ""
@@ -34,6 +36,7 @@ final class SettingsModel {
         folderName = s.folderName
         wifiOnly = s.wifiOnly
         includeVideos = s.includeVideos
+        googleClientID = await app.sync.googleClientID()
 
         if let p = await app.provider.settings() {
             preset = p.preset
@@ -42,13 +45,14 @@ final class SettingsModel {
         } else {
             preset = .openCodeGo
             baseURLText = ProviderDefaults.baseURL(for: .openCodeGo).absoluteString
-            model = "deepseek-v4.1-flash"
+            model = ProviderDefaults.model(for: .openCodeGo)
         }
         hasKey = await app.provider.hasKey()
         modelOptions = (try? await app.llm.models()) ?? []
-        for await status in await app.sync.statuses() {
-            syncMessage = Self.describe(status)
-        }
+    }
+
+    func followSync(app: any AppControlling) async {
+        for await status in await app.sync.statuses() { syncStatus = status }
     }
 
     static func describe(_ status: SyncStatus) -> String {
@@ -64,9 +68,22 @@ final class SettingsModel {
     func selectPreset(_ preset: ProviderSettings.Preset) {
         self.preset = preset
         baseURLText = ProviderDefaults.baseURL(for: preset).absoluteString
+        model = ProviderDefaults.model(for: preset)
+        modelOptions = []
+        // Keys are kept per server, so the saved one may belong to another.
+        hasKey = false
+        providerMessage = nil
     }
 
-    func saveSync(app: any AppControlling) async {
+    /// The saved model may be missing from the server's list. Still show it.
+    var pickerModels: [LLMModel] {
+        if modelOptions.isEmpty || modelOptions.contains(where: { $0.id == model }) { return modelOptions }
+        return [LLMModel(id: model, name: model, supportsJSONSchema: false)] + modelOptions
+    }
+
+    @discardableResult
+    func saveSync(app: any AppControlling) async -> Bool {
+        if syncKind == .googleDrive { await app.sync.setGoogleClientID(googleClientID) }
         let settings = SyncSettings(kind: syncKind,
                                       serverURL: URL(string: serverURLText.trimmingCharacters(in: .whitespaces)),
                                       username: username.trimmingCharacters(in: .whitespaces),
@@ -74,30 +91,66 @@ final class SettingsModel {
                                       wifiOnly: wifiOnly, includeVideos: includeVideos)
         do {
             try await app.sync.save(settings, password: password.isEmpty ? nil : password)
-            syncMessage = "Saved. Tap Test to check the folder."
+            password = ""
+            syncMessage = syncKind == .off ? nil : "Saved."
+            return true
+        } catch {
+            syncMessage = PlainError.text(error)
+            return false
+        }
+    }
+
+    func signIn(app: any AppControlling) async {
+        guard await saveSync(app: app) else { return }
+        do {
+            try await app.sync.connectGoogleDrive()
+            syncMessage = "Signed in to Google."
+            await app.sync.syncNow()
         } catch { syncMessage = PlainError.text(error) }
     }
 
     func testSync(app: any AppControlling) async {
-        do { try await app.sync.test(); syncMessage = "That folder works. Syncing is on." }
-        catch { syncMessage = PlainError.text(error) }
+        guard await saveSync(app: app) else { return }
+        syncMessage = "Testing…"
+        do {
+            try await app.sync.test()
+            syncMessage = "That folder works. Syncing is on."
+            await app.sync.syncNow()
+        } catch { syncMessage = PlainError.text(error) }
     }
 
-    func saveProvider(app: any AppControlling) async {
-        let settings = ProviderSettings(preset: preset,
-                                        baseURL: URL(string: baseURLText.trimmingCharacters(in: .whitespaces))
-                                            ?? ProviderDefaults.baseURL(for: preset),
-                                        model: model.isEmpty ? "deepseek-v4.1-flash" : model)
+    @discardableResult
+    func saveProvider(app: any AppControlling) async -> Bool {
+        guard let url = URL(string: baseURLText.trimmingCharacters(in: .whitespaces)), url.host != nil else {
+            providerMessage = "That base URL is not valid."
+            return false
+        }
         do {
-            try await app.provider.save(settings, key: apiKey.isEmpty ? nil : apiKey)
-            hasKey = true; apiKey = ""
-            providerMessage = "Saved. Notes will use \(ProviderDefaults.displayName(for: preset))."
-        } catch { providerMessage = PlainError.text(error) }
+            try await app.provider.save(ProviderSettings(preset: preset, baseURL: url, model: model),
+                                        key: apiKey.isEmpty ? nil : apiKey)
+            apiKey = ""
+            hasKey = await app.provider.hasKey()
+            providerMessage = hasKey || preset == .custom
+                ? "Saved. Notes will use \(ProviderDefaults.displayName(for: preset))."
+                : "Saved. Paste an API key to turn notes on."
+        } catch {
+            providerMessage = PlainError.text(error)
+            return false
+        }
+        // Lectures that still wait for notes can continue now.
+        await app.refresh()
+        return true
     }
 
     func testProvider(app: any AppControlling) async {
+        guard await saveProvider(app: app) else { return }
+        providerMessage = "Testing…"
         do {
             modelOptions = try await app.llm.models()
+            // The model list is public, so only a real request proves the key.
+            _ = try await app.llm.complete(LLMRequest(
+                system: "Reply with the single word OK.", user: "OK?", maxOutputTokens: 512, sessionID: UUID().uuidString
+            ))
             providerMessage = "That provider works. \(modelOptions.count) models available."
         } catch { providerMessage = PlainError.text(error) }
     }
@@ -129,6 +182,7 @@ struct SettingsView: View {
             }
         }
         .task { await settings.load(app: app) }
+        .task { await settings.followSync(app: app) }
     }
 
     // MARK: Sync
@@ -138,7 +192,12 @@ struct SettingsView: View {
         sectionHeader("Sync folder")
         HStack(spacing: 2) {
             ForEach(SyncKind.allCases, id: \.self) { kind in
-                Button { settings.syncKind = kind } label: {
+                Button {
+                    settings.syncKind = kind
+                    settings.syncMessage = nil
+                    // Off has no form to save.
+                    if kind == .off { Task { await settings.saveSync(app: app) } }
+                } label: {
                     Text(kindName(kind)).font(IQ.captionBold)
                         .frame(maxWidth: .infinity).padding(.vertical, 9)
                         .background(settings.syncKind == kind ? IQ.cream : Color.clear,
@@ -158,14 +217,16 @@ struct SettingsView: View {
         } else {
             IQRow(selected: true) {
                 IQRowText(title: settings.syncKind == .tailscale ? "My PC" : "My Drive",
-                          message: "Iconiq folder · synced 2 min ago", selected: true)
+                          message: "\(settings.folderName) folder · \(SettingsModel.describe(settings.syncStatus))", selected: true)
             }
-            fieldRow(title: "Folder address", text: $settings.serverURLText, prompt: "https://…")
-            fieldRow(title: "Folder name", text: $settings.username, prompt: "Your name on that computer")
-            fieldRow(title: "Folder", text: $settings.folderName, prompt: "Iconiq")
             if settings.syncKind == .tailscale {
-                fieldRow(title: "Folder password", text: $settings.password, prompt: "Only saved in your Keychain", secure: true)
+                fieldRow(title: "Address", text: $settings.serverURLText, prompt: "https://…")
+                fieldRow(title: "User name", text: $settings.username, prompt: "From the setup script")
+                fieldRow(title: "Password", text: $settings.password, prompt: "Only saved in your Keychain", secure: true)
+            } else {
+                fieldRow(title: "Client ID", text: $settings.googleClientID, prompt: "Your Google OAuth iOS client ID")
             }
+            fieldRow(title: "Folder", text: $settings.folderName, prompt: "Iconiq")
             toggleRow(title: "Wi-Fi only", $settings.wifiOnly)
             toggleRow(title: "Include videos", $settings.includeVideos)
             HStack(spacing: 10) {
@@ -176,7 +237,7 @@ struct SettingsView: View {
                     .font(IQ.captionBold).padding(.horizontal, 14).padding(.vertical, 9)
                     .background(IQ.raised, in: Capsule()).foregroundStyle(IQ.cream)
                 if settings.syncKind == .googleDrive {
-                    Button("Sign in") { Task { try? await app.sync.connectGoogleDrive() } }
+                    Button("Sign in") { Task { await settings.signIn(app: app) } }
                         .font(IQ.captionBold).foregroundStyle(IQ.orange)
                 }
             }
@@ -225,7 +286,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var providerSection: some View {
         sectionHeader("Notes provider")
-        Text("\(ProviderDefaults.displayName(for: settings.preset)) will receive transcript text to make your notes. Nothing is sent until you save a key here and start a lecture. Your recordings never leave the phone.")
+        Text("\(ProviderDefaults.displayName(for: settings.preset)) will receive transcript text to make your notes. Nothing is sent until you save a key here and start a lecture. Audio is never sent to it.")
             .font(IQ.captionBold).foregroundStyle(IQ.softInk)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("Privacy. \(ProviderDefaults.displayName(for: settings.preset)) will receive transcript text to make your notes.")
@@ -253,7 +314,13 @@ struct SettingsView: View {
                 .background(IQ.raised, in: Capsule()).foregroundStyle(IQ.cream)
             if settings.hasKey {
                 Button("Remove key") {
-                    Task { try? await app.provider.removeKey(); settings.hasKey = false }
+                    Task {
+                        do {
+                            try await app.provider.removeKey()
+                            settings.hasKey = false
+                            settings.providerMessage = "Key removed."
+                        } catch { settings.providerMessage = PlainError.text(error) }
+                    }
                 }.font(IQ.captionBold).foregroundStyle(IQ.orange)
             }
         }
@@ -274,7 +341,7 @@ struct SettingsView: View {
                     .accessibilityLabel("Model")
             } else {
                 Picker("Model", selection: $settings.model) {
-                    ForEach(settings.modelOptions) { m in Text(m.name).tag(m.id) }
+                    ForEach(settings.pickerModels) { m in Text(m.name).tag(m.id) }
                 }
                 .frame(width: 190)
                 .accessibilityLabel("Model")

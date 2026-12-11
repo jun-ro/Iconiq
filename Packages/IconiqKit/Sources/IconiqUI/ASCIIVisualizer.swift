@@ -8,11 +8,15 @@ struct ASCIIVisualizer: View {
     var heat: Double          // 0 grey ... 1 orange (followed voice)
     var time: Double
     var split: Double
+    /// Height of the home-indicator area this view also covers.
+    var bottomInset: Double = 0
+
+    private static let designHeight = 200.0
 
     var body: some View {
         Canvas { ctx, size in
             let cellW: CGFloat = 7
-            let cellH: CGFloat = size.height / 19
+            let cellH: CGFloat = Self.designHeight / VisualizerMath.maxRows
             let columns = max(1, Int(size.width / cellW))
             let grey = (132.0, 128.0, 122.0)
             let orange = (255.0, 150.0, 56.0)
@@ -22,7 +26,9 @@ struct ASCIIVisualizer: View {
                 for r in 0..<rowCount {
                     let px = Double(x) * Double(cellW) + 3
                     let pyFromBottom = Double(size.height) - Double(r) * Double(cellH)
-                    if VisualizerMath.inButtonGap(x: px, yFromBottom: pyFromBottom, width: Double(size.width), height: Double(size.height), split: split) {
+                    // The buttons sit above the home indicator, this view does not.
+                    let gapY = Self.designHeight - (Double(size.height) - pyFromBottom) + bottomInset
+                    if VisualizerMath.inButtonGap(x: px, yFromBottom: gapY, width: Double(size.width), height: Self.designHeight, split: split) {
                         continue
                     }
                     let d = rows > 0 ? 1 - Double(r) / rows : 0

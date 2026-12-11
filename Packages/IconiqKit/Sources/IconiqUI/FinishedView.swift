@@ -13,7 +13,9 @@ struct FinishedView: View {
     var onOpenSettings: () -> Void
 
     @State private var tab: FinishedTab = .notes
-    @State private var playing = false
+    @State private var player: AVPlayer? = nil
+    @State private var renaming = false
+    @State private var titleText = ""
     @State private var videoMessage: String? = nil
 
     var body: some View {
@@ -25,10 +27,16 @@ struct FinishedView: View {
                                title: detail.meta.title,
                                subtitle: subtitle,
                                rightSystem: nil, rightLabel: nil, onRight: nil)
-                    shareRow
+                        .contentShape(Rectangle())
+                        .onTapGesture { titleText = detail.meta.title; renaming = true }
+                        .accessibilityAction(named: Text("Rename")) { titleText = detail.meta.title; renaming = true }
+                        .overlay(alignment: .trailing) { shareButton }
                     lessonPlayer
-                    Text("Play lesson  \(mediaDurationText)").font(IQ.captionBold).foregroundStyle(IQ.cream)
-                        .padding(.top, 8)
+                    if case .finished(let result) = detail.media, result.videoFileName != nil {
+                        Text("Play lesson  \(IQFormat.durationWords(result.videoDuration))")
+                            .font(IQ.captionBold).foregroundStyle(IQ.cream)
+                            .padding(.top, 8)
+                    }
                     if let videoMessage {
                         Text(videoMessage).font(IQ.captionBold).foregroundStyle(IQ.orange).padding(.top, 4)
                     }
@@ -37,10 +45,16 @@ struct FinishedView: View {
                 }
             }
         }
-        .onAppear {
-            tab = initialTab
-            Task { await detail.load() }
+        .alert("Rename session", isPresented: $renaming) {
+            TextField("Title", text: $titleText)
+            Button("Save") {
+                let title = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { Task { await detail.rename(to: title) } }
+            }
+            Button("Cancel", role: .cancel) {}
         }
+        .onAppear { tab = initialTab }
+        .onDisappear { player?.pause() }
         .task { await detail.load() }
     }
 
@@ -50,23 +64,13 @@ struct FinishedView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var mediaDurationText: String {
-        if case .finished(let result) = detail.media { return IQFormat.durationWords(result.videoDuration) }
-        return IQFormat.durationWords(detail.meta.duration)
-    }
-
-    @ViewBuilder
-    private var shareRow: some View {
-        HStack {
-            Spacer()
-            ShareLink(item: exportText, subject: Text(detail.meta.title)) {
-                ThickIcon(systemName: "square.and.arrow.up").iqIconButton()
-            }
-            .accessibilityLabel("Share and export")
-            .padding(.trailing, 16)
+    private var shareButton: some View {
+        ShareLink(item: exportText, subject: Text(detail.meta.title)) {
+            ThickIcon(systemName: "square.and.arrow.up").iqIconButton()
         }
-        .offset(y: -42)
-        .frame(height: 0)
+        .accessibilityLabel("Share and export")
+        .padding(.trailing, 16)
+        .padding(.top, 8)
     }
 
     private var exportText: String {
@@ -78,14 +82,16 @@ struct FinishedView: View {
                 for b in section.bullets { out += "• " + LatexConverter.convert(b.text) + "\n" }
             }
         }
-        out += "\nTranscript\n" + detail.segments.map { speakerName(for: $0) + ": " + $0.text }.joined(separator: "\n")
+        out += "\nTranscript\n" + detail.segments.map { segment in
+            speakerName(for: segment).map { "\($0): \(segment.text)" } ?? segment.text
+        }.joined(separator: "\n")
         return out
     }
 
     @ViewBuilder
     private var lessonPlayer: some View {
-        if playing, let url = videoURL {
-            VideoPlayer(player: AVPlayer(url: url))
+        if let player {
+            VideoPlayer(player: player)
                 .frame(height: 236)
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .padding(.horizontal, 24)
@@ -94,14 +100,21 @@ struct FinishedView: View {
             ZStack {
                 CircleView(level: 0.22, hot: true, time: 8.4, reduceTransparency: false)
                     .frame(width: 236, height: 236)
-                PlayGlyph(size: 64)
+                if hasVideo { PlayGlyph(size: 64) }
             }
             .frame(width: 236, height: 236)
             .contentShape(Circle())
-            .onTapGesture { playTapped() }
+            .onTapGesture { if hasVideo { playTapped() } }
+            .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Play lesson")
+            .accessibilityHidden(!hasVideo)
         }
+    }
+
+    private var hasVideo: Bool {
+        guard case .finished(let result) = detail.media else { return false }
+        return result.videoFileName != nil
     }
 
     private var videoURL: URL? {
@@ -112,13 +125,17 @@ struct FinishedView: View {
     }
 
     private func playTapped() {
-        if videoURL != nil { playing = true; videoMessage = nil }
-        else {
-            switch detail.media {
-            case .finished: videoMessage = "The video file is not on this phone yet. Tap Make media to create it again."
-            default: videoMessage = "The lesson video is still being made. You can read the notes meanwhile."
-            }
+        guard let url = videoURL else {
+            videoMessage = "The video file is not on this phone. Tap Make media to create it again."
+            return
         }
+        videoMessage = nil
+        // Audible with the silent switch on, like any video app. Never while a
+        // lecture records: this would take the microphone away.
+        if app.live == nil { try? AVAudioSession.sharedInstance().setCategory(.playback) }
+        let player = AVPlayer(url: url)
+        self.player = player
+        player.play()
     }
 
     private var segmented: some View {
@@ -156,7 +173,7 @@ struct FinishedView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let notes = detail.notes {
                 NotesContentView(notes: notes,
-                                 segmentStarts: Dictionary(uniqueKeysWithValues: detail.segments.map { ($0.id, $0.start) }))
+                                 segmentStarts: Dictionary(detail.segments.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first }))
             } else {
                 notesEmpty
             }
@@ -168,7 +185,7 @@ struct FinishedView: View {
                         .font(IQ.captionBold).padding(.horizontal, 12).padding(.vertical, 8)
                         .background(IQ.orange, in: Capsule()).foregroundStyle(IQ.orangeDark)
                 }
-            } else if detail.notes == nil {
+            } else if detail.notes == nil, detail.notesStatus == .idle {
                 Button("Retry notes") { Task { await detail.retryNotes() } }
                     .font(IQ.captionBold).padding(.horizontal, 12).padding(.vertical, 8)
                     .background(IQ.orange, in: Capsule()).foregroundStyle(IQ.orangeDark)
@@ -202,15 +219,17 @@ struct FinishedView: View {
     @ViewBuilder
     private var mediaActions: some View {
         switch detail.media {
+        case .finished(let result) where result.videoFileName == nil || videoURL == nil && detail.mediaDirectory != nil:
+            actionRow("\(result.stills.count) images. No lesson video.", button: "Make media") { Task { await detail.makeMedia() } }
         case .finished(let result):
             Text("Video ready · \(result.stills.count) images\(result.droppedScenes > 0 ? " · \(result.droppedScenes) scenes dropped" : "")")
                 .font(IQ.captionBold).foregroundStyle(IQ.muted)
         case .planning:
             labelRow("Making the lesson video…")
         case .narrating(let done, let total):
-            labelRow("Narrating scene \(done + 1) of \(total)…")
+            labelRow("Narrating scene \(min(done + 1, total)) of \(total)…")
         case .rendering(let done, let total):
-            labelRow("Rendering scene \(done + 1) of \(total)…")
+            labelRow("Rendering scene \(min(done + 1, total)) of \(total)…")
         case .paused:
             actionRow("Video paused. It will carry on next time you open the app.", button: "Make media") { Task { await detail.makeMedia() } }
         case .failed(let m):
@@ -239,11 +258,11 @@ struct FinishedView: View {
     @ViewBuilder
     private var imagesTab: some View {
         if case .finished(let result) = detail.media, !result.stills.isEmpty {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            // One per row: text in a diagram is too small at half width.
+            LazyVStack(spacing: 16) {
                 ForEach(result.stills) { still in
                     VStack(alignment: .leading, spacing: 6) {
                         stillImage(still)
-                            .frame(height: 120)
                             .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         Text(still.altText).font(IQ.caption).foregroundStyle(IQ.muted)
@@ -273,7 +292,7 @@ struct FinishedView: View {
         if let dir = detail.mediaDirectory {
             let url = dir.appendingPathComponent(still.fileName)
             if let image = UIImage(contentsOfFile: url.path) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().scaledToFit()
             } else { stillPlaceholder }
         } else { stillPlaceholder }
     }
@@ -284,6 +303,7 @@ struct FinishedView: View {
             CircleView(level: 0.3, hot: true, time: 3, reduceTransparency: false).frame(width: 90, height: 90)
             ThickIcon(systemName: "photo", size: 22).foregroundStyle(IQ.cream.opacity(0.7))
         }
+        .aspectRatio(16 / 9, contentMode: .fit)
     }
 
     @ViewBuilder
@@ -292,16 +312,44 @@ struct FinishedView: View {
             if detail.segments.isEmpty {
                 Text("No transcript words yet.").font(IQ.bodyBold).foregroundStyle(IQ.muted)
             }
+            if !detail.meta.speakers.isEmpty { voiceChips }
             ForEach(detail.segments) { segment in
                 TranscriptParagraph(segment: segment,
                                     hidden: detail.hiddenWords[segment.id] ?? [],
-                                    speakerName: speakerName(for: segment))
+                                    speakerName: speakerName(for: segment),
+                                    dimmed: isOtherVoice(segment))
             }
         }
     }
 
-    private func speakerName(for segment: TranscriptSegment) -> String {
-        guard let first = segment.words.first, case .slot(let slot) = first.speaker else { return "Everyone" }
+    private var voiceChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                voiceChip("Everyone", slot: nil)
+                ForEach(detail.meta.speakers) { voiceChip($0.displayName, slot: $0.slot) }
+            }
+        }
+    }
+
+    private func voiceChip(_ name: String, slot: Int?) -> some View {
+        let selected = detail.meta.focusedSlot == slot
+        return Button { Task { await detail.focus(on: slot) } } label: {
+            Text(name).font(IQ.captionBold)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(selected ? IQ.orange : IQ.raised, in: Capsule())
+                .foregroundStyle(selected ? IQ.orangeDark : IQ.cream)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func isOtherVoice(_ segment: TranscriptSegment) -> Bool {
+        guard let focused = detail.meta.focusedSlot, case .slot(let slot)? = segment.words.first?.speaker else { return false }
+        return slot != focused
+    }
+
+    private func speakerName(for segment: TranscriptSegment) -> String? {
+        guard case .slot(let slot)? = segment.words.first?.speaker else { return nil }
         return detail.meta.speakers.first { $0.slot == slot }?.displayName ?? "Speaker \(slot + 1)"
     }
 }

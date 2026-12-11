@@ -45,7 +45,7 @@ struct RecordingView: View {
     var initialSheet: SheetKind = .none
     var onOpenSessions: () -> Void
     var onOpenSettings: () -> Void
-    var onFinished: (UUID?) -> Void
+    var onFinished: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -58,6 +58,10 @@ struct RecordingView: View {
     @State private var finishing = false
     @State private var nemotronState: ModelState? = nil
     @State private var downloadDismissed = false
+    @State private var smoother = LevelSmoother()
+    @State private var naming: SessionSpeaker? = nil
+    @State private var nameText = ""
+    @State private var voiceMessage: String? = nil
 
     private var live: (any LiveSessionControlling)? { app.live }
 
@@ -80,6 +84,16 @@ struct RecordingView: View {
         }
         .onAppear { if sheet == .none { sheet = initialSheet } }
         .animation(reduceMotion ? nil : IQ.fade, value: sheet)
+        .onChange(of: sheet) { _, _ in voiceMessage = nil }
+        .alert("Name this voice", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
+               presenting: naming) { speaker in
+            TextField("Name", text: $nameText)
+            Button("Save") { saveName(speaker.slot, remember: false) }
+            Button("Save and remember") { saveName(speaker.slot, remember: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Remember keeps a voiceprint on this phone, so Iconiq can recognise this person next time.")
+        }
         .task {
             for await update in await app.models.updates(for: .nemotronSpeech) { nemotronState = update }
             nemotronState = await app.models.state(of: .nemotronSpeech)
@@ -106,10 +120,12 @@ struct RecordingView: View {
                 banner(message) { startError = nil }
             }
             Spacer(minLength: 8)
-            LiquidControls(mode: .idle, level: 0, time: stableTime, stable: stable, initialSplit: 0,
-                           onFinish: {}, onTogglePause: {}, onNotes: {},
-                           onStart: { startTapped() })
-                .padding(.horizontal, 8)
+            animated { time in
+                LiquidControls(mode: .idle, level: 0, time: time, stable: stable, initialSplit: 0,
+                               onFinish: {}, onTogglePause: {}, onNotes: {},
+                               onStart: { startTapped() })
+            }
+            .padding(.horizontal, 8)
         }
     }
 
@@ -119,14 +135,15 @@ struct RecordingView: View {
     private func liveBody(_ live: any LiveSessionControlling) -> some View {
         let isLive = live.status == .recording
         let isPaused = live.status == .paused
+        let isStopped = isPaused || live.status == .interrupted || live.status.isFailure
         let focusedName = focusedSpeakerName(live)
         let focusedSpeaking = isLive && live.activeSlot != nil && live.activeSlot == live.meta.focusedSlot
-        let mode: LiquidControls.Mode = isPaused ? .paused : .live
+        let mode: LiquidControls.Mode = isStopped ? .paused : .live
         let heat = focusedSpeaking ? 1.0 : 0.0
 
         ZStack(alignment: .bottom) {
             if isLive || isPaused {
-                timelineView(live: live, heat: heat, mode: mode)
+                visualizer(live: live, heat: heat)
             }
             VStack(spacing: 0) {
                 TopBarView(leftSystem: "line.3.horizontal", leftLabel: "Sessions", onLeft: onOpenSessions,
@@ -157,35 +174,52 @@ struct RecordingView: View {
                 LiveTranscriptView(segments: live.segments, hiddenWords: live.hiddenWords,
                                    partialText: isLive ? live.partialText : "",
                                    focusedSlot: live.meta.focusedSlot, follow: $follow, live: isLive)
-                    .frame(height: transcriptHeight)
+                    .frame(minHeight: 60, maxHeight: transcriptHeight)
 
                 suggestionCard(live)
 
                 Spacer(minLength: 0)
-                LiquidControls(mode: mode, level: Double(live.level), time: stableTime, stable: stable,
-                               initialSplit: stable ? 1 : 0,
-                               onFinish: { finishTapped(live) },
-                               onTogglePause: { togglePause(live) },
-                               onNotes: { sheet = .notes },
-                               onStart: {})
-                    .padding(.horizontal, 8)
+                animated { time in
+                    LiquidControls(mode: mode, level: shownLevel(live, at: time), time: time, stable: stable,
+                                   initialSplit: stable ? 1 : 0,
+                                   onFinish: { finishTapped(live) },
+                                   onTogglePause: { togglePause(live) },
+                                   onNotes: { sheet = .notes },
+                                   onStart: {})
+                }
+                .padding(.horizontal, 8)
+                .disabled(live.status == .finishing)
             }
         }
     }
 
+    private func visualizer(live: any LiveSessionControlling, heat: Double) -> some View {
+        GeometryReader { geo in
+            let inset = geo.safeAreaInsets.bottom
+            animated { time in
+                ASCIIVisualizer(level: shownLevel(live, at: time), heat: heat, time: time, split: 1, bottomInset: inset)
+            }
+            .frame(height: 200 + inset)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    /// Runs `content` at 30 frames per second, or once for demos and Reduce Motion.
     @ViewBuilder
-    private func timelineView(live: any LiveSessionControlling, heat: Double, mode: LiquidControls.Mode) -> some View {
-        if stable || reduceMotion || scenePhase != .active {
-            ASCIIVisualizer(level: Double(live.level), heat: heat, time: stableTime, split: mode == .idle ? 0 : 1)
-                .frame(height: 200)
-                .frame(maxHeight: .infinity, alignment: .bottom)
+    private func animated<Content: View>(@ViewBuilder _ content: @escaping (Double) -> Content) -> some View {
+        if stable || reduceMotion {
+            content(stableTime)
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { context in
-                ASCIIVisualizer(level: Double(live.level), heat: heat, time: context.date.timeIntervalSinceReferenceDate, split: 1)
-                    .frame(height: 200)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
+                content(context.date.timeIntervalSinceReferenceDate)
             }
         }
+    }
+
+    private func shownLevel(_ live: any LiveSessionControlling, at time: Double) -> Double {
+        let level = Double(live.level)
+        return stable || reduceMotion ? level : smoother.value(toward: level, at: time)
     }
 
     // MARK: Nemotron download prompt (372pt-reference layout: iPhone 14 Pro, 393x852)
@@ -287,11 +321,13 @@ struct RecordingView: View {
             switch live.status {
             case .preparing: return "Getting ready…"
             case .interrupted: return "Paused by a call or another app. Tap the centre button to resume."
-            case .failed(let m): return m.isEmpty ? "Recording stopped. Tap the centre button to start again." : m
+            case .failed: return "Recording stopped. Everything so far is saved. Hold the tick to finish."
             case .finishing: return "Finishing…"
             case .recording, .paused:
                 if modelMissing { return "Recording audio now. Text will appear once the speech model is ready." }
-                return PlainError.notesStatus(live.notesStatus)
+                // Notes update every minute or so. A banner each time would
+                // make the text jump.
+                return live.notesStatus == .updating ? nil : PlainError.notesStatus(live.notesStatus)
             }
         }()
         if let message {
@@ -301,7 +337,8 @@ struct RecordingView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(IQ.raised, in: Capsule())
+            .background(IQ.raised, in: RoundedRectangle(cornerRadius: IQ.radiusCard, style: .continuous))
+            .padding(.horizontal, 24)
             .padding(.top, 6)
             .accessibilityLabel(message)
         }
@@ -350,14 +387,16 @@ struct RecordingView: View {
                             HStack(alignment: .firstTextBaseline) {
                                 Text("Live notes").font(IQ.sheetTitle).foregroundStyle(IQ.cream)
                                 Spacer()
-                                Text("1 min ago").font(IQ.caption).foregroundStyle(IQ.muted)
+                                if let covered = live.segments.last(where: { $0.id <= live.notes.coveredThrough }) {
+                                    Text("Up to \(IQFormat.clock(covered.end))").font(IQ.caption).foregroundStyle(IQ.muted)
+                                }
                             }
                             if let msg = PlainError.notesStatus(live.notesStatus) {
                                 Text(msg).font(IQ.captionBold).foregroundStyle(IQ.orange)
                             }
                             ScrollView(.vertical, showsIndicators: false) {
                                 NotesContentView(notes: live.notes,
-                                                 segmentStarts: Dictionary(uniqueKeysWithValues: live.segments.map { ($0.id, $0.start) }))
+                                                 segmentStarts: Dictionary(live.segments.map { ($0.id, $0.start) }, uniquingKeysWith: { first, _ in first }))
                             }
                             .frame(maxHeight: 240)
                         }
@@ -378,15 +417,31 @@ struct RecordingView: View {
             }
         }.buttonStyle(.plain).accessibilityLabel("Everyone")
         ForEach(live.meta.speakers) { speaker in
-            Button { live.focus(on: speaker.slot); sheet = .none } label: {
-                IQRow(selected: focused == speaker.slot) {
-                    IQAvatar(text: initials(speaker.displayName), selected: focused == speaker.slot)
-                    IQRowText(title: speaker.displayName,
-                              message: speaker.heardSeconds > 0 ? "Heard \(IQFormat.durationWords(speaker.heardSeconds))" : nil,
-                              selected: focused == speaker.slot)
+            let selected = focused == speaker.slot
+            IQRow(selected: selected) {
+                Button { live.focus(on: speaker.slot); sheet = .none } label: {
+                    HStack(spacing: 12) {
+                        IQAvatar(text: initials(speaker.displayName), selected: selected)
+                        IQRowText(title: speaker.displayName,
+                                  message: speaker.heardSeconds > 0 ? "Heard \(IQFormat.durationWords(speaker.heardSeconds))" : nil,
+                                  selected: selected)
+                    }
+                    .contentShape(Rectangle())
                 }
-            }.buttonStyle(.plain)
-            .accessibilityLabel(speaker.displayName)
+                .buttonStyle(.plain)
+                .accessibilityLabel(speaker.displayName)
+                Button {
+                    nameText = speaker.name ?? ""
+                    naming = speaker
+                } label: {
+                    ThickIcon(systemName: "pencil", size: 17).frame(width: 44, height: 36).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Name \(speaker.displayName)")
+            }
+        }
+        if let voiceMessage {
+            Text(voiceMessage).font(IQ.captionBold).foregroundStyle(IQ.orange)
         }
         if live.meta.speakers.isEmpty {
             Text("Voices appear here while the lecture runs.").font(IQ.caption).foregroundStyle(IQ.muted)
@@ -407,7 +462,6 @@ struct RecordingView: View {
         switch live.status {
         case .recording: live.pause()
         case .paused, .interrupted: live.resume()
-        case .failed: Task { do { try await app.startSession() } catch { startError = PlainError.text(error) } }
         default: break
         }
     }
@@ -416,10 +470,26 @@ struct RecordingView: View {
         guard !finishing else { return }
         finishing = true
         sheet = .none
+        let id = live.meta.id
         Task {
             await live.finish()
             finishing = false
-            onFinished(app.sessions.first?.id)
+            onFinished(id)
+        }
+    }
+
+    private func saveName(_ slot: Int, remember: Bool) {
+        let name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let live, !name.isEmpty else { return }
+        live.rename(slot: slot, to: name)
+        guard remember else { return }
+        Task {
+            do {
+                try await live.rememberVoice(slot: slot)
+                voiceMessage = "\(name) is remembered on this phone."
+            } catch {
+                voiceMessage = PlainError.text(error)
+            }
         }
     }
 
@@ -457,6 +527,13 @@ private struct LevelCircle: View {
                     .frame(width: size, height: size)
             }
         }
+    }
+}
+
+extension RecordingStatus {
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }
 
