@@ -135,18 +135,11 @@ public enum SceneRenderer {
             let framesetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
             let path = CGPath(rect: rect, transform: nil)
             let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
-            let lines = CTFrameGetLines(frame)
-            if lines.count <= maxLines {
-                var totalHeight: CGFloat = 0
-                if let line = lines.first {
-                    let origins = UnsafeMutablePointer<CGPoint>.allocate(capacity: lines.count)
-                    CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), origins)
-                    totalHeight = font.lineHeight * CGFloat(lines.count)
-                    origins.deallocate()
-                    _ = line
-                }
+            let lineCount = CFArrayGetCount(CTFrameGetLines(frame))
+            if lineCount <= maxLines {
+                let totalHeight = font.lineHeight * CGFloat(max(1, lineCount))
                 if totalHeight <= 4000 {
-                    return FittedText(font: font, size: CGSize(width: maxWidth, height: max(1, totalHeight)), lines: lines.count)
+                    return FittedText(font: font, size: CGSize(width: maxWidth, height: max(1, totalHeight)), lines: lineCount)
                 }
             }
             if size == minimum { break }
@@ -162,7 +155,7 @@ public enum SceneRenderer {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: color.withAlphaComponent(alpha), .paragraphStyle: style,
         ]
-        NSAttributedString(string: text, attributes: attrs).draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        (text as NSString).draw(in: rect, withAttributes: attrs)
     }
 
     static func drawChipText(_ text: String, center: CGPoint, boxWidth: CGFloat, font: UIFont, color: UIColor, background: UIColor, alpha: CGFloat) {
@@ -409,7 +402,7 @@ public enum SceneRenderer {
             func point(_ x: Double, _ y: Double) {
                 guard y.isFinite else { started = false; return }
                 let pt = CGPoint(x: px(x), y: py(y))
-                if !started { path.move(to: pt); started = true } else { path.line(to: pt) }
+                if !started { path.move(to: pt); started = true } else { path.addLine(to: pt) }
             }
             if let points = series.points, series.kind == .points {
                 for pair in points.sorted(by: { $0.first ?? 0 < $1.first ?? 0 }) where pair.count == 2 {
@@ -500,7 +493,7 @@ public enum SceneRenderer {
                 toPt = CGPoint(x: b.x, y: b.y > a.y ? rb.minY - 26 : rb.maxY + 26)
             }
             let path = UIBezierPath()
-            path.move(to: fromPt); path.line(to: toPt)
+            path.move(to: fromPt); path.addLine(to: toPt)
             path.lineWidth = 8; path.lineCapStyle = .round
             orange.withAlphaComponent(CGFloat(p)).setStroke()
             path.stroke()

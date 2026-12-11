@@ -93,10 +93,10 @@ public final class VideoWriter: @unchecked Sendable {
         ]
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: video, sourcePixelBufferAttributes: pixelAttributes)
-        guard writer.canApply(videoSettings, forMediaType: .video) else {
+        guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
             throw VideoWriterError.setupFailed("H.264 \(width)x\(height) is not supported by this device")
         }
-        guard writer.canApply(audioSettings, forMediaType: .audio) else {
+        guard writer.canApply(outputSettings: audioSettings, forMediaType: .audio) else {
             throw VideoWriterError.setupFailed("AAC audio is not supported by this device")
         }
         writer.add(video)
@@ -130,6 +130,7 @@ public final class VideoWriter: @unchecked Sendable {
         }
         if isCancelled { throw VideoWriterError.cancelled }
         try waitReady(videoInput, field: "video")
+        var frameError: VideoWriterError?
         autoreleasepool {
             var pixelBuffer: CVPixelBuffer?
             let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
@@ -143,25 +144,21 @@ public final class VideoWriter: @unchecked Sendable {
                 guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                           attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
                       let buffer = pixelBuffer else {
-                    thrownError = VideoWriterError.appendFailed("pixel buffer pool exhausted")
+                    frameError = VideoWriterError.appendFailed("pixel buffer pool exhausted")
                     return
                 }
-                append(buffer: buffer, image: image, time: presentationTime, adaptor: adaptor)
+                frameError = append(buffer: buffer, image: image, time: presentationTime, adaptor: adaptor)
                 return
             }
-            append(buffer: pixelBuffer, image: image, time: presentationTime, adaptor: adaptor)
+            frameError = append(buffer: pixelBuffer, image: image, time: presentationTime, adaptor: adaptor)
         }
-        if let thrownError {
-            let error = thrownError
-            thrownError = nil
-            throw error
+        if let frameError {
+            throw frameError
         }
         lock.lock(); lastFrameTime = presentationTime; lock.unlock()
     }
 
-    private var thrownError: VideoWriterError?
-
-    private func append(buffer: CVPixelBuffer, image: CGImage, time: CMTime, adaptor: AVAssetWriterInputPixelBufferAdaptor) {
+    private func append(buffer: CVPixelBuffer, image: CGImage, time: CMTime, adaptor: AVAssetWriterInputPixelBufferAdaptor) -> VideoWriterError? {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
@@ -170,15 +167,15 @@ public final class VideoWriter: @unchecked Sendable {
                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
-            thrownError = .appendFailed("cannot create drawing context for pixel buffer")
-            return
+            return .appendFailed("cannot create drawing context for pixel buffer")
         }
         context.setFillColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         if !adaptor.append(buffer, withPresentationTime: time) {
-            thrownError = .appendFailed(writer?.error?.localizedDescription ?? "video append failed at \(CMTimeGetSeconds(time))s")
+            return .appendFailed(writer?.error?.localizedDescription ?? "video append failed at \(CMTimeGetSeconds(time))s")
         }
+        return nil
     }
 
     /// Appends one sentence audio file (uniform format from `SpeechNarrator`, or a same-format
@@ -219,7 +216,10 @@ public final class VideoWriter: @unchecked Sendable {
 
     private func audioFormatDescription(format: AVAudioFormat) -> CMAudioFormatDescription? {
         var description: CMAudioFormatDescription?
-        let status = CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &format.streamDescription, 0, nil, 0, nil, nil, &description)
+        var asbd = format.streamDescription
+        let status = CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0,
+                                                    layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                                    extensions: nil, formatDescriptionOut: &description)
         guard status == noErr else { return nil }
         return description
     }
@@ -230,22 +230,24 @@ public final class VideoWriter: @unchecked Sendable {
               let channelData = buffer.floatChannelData else { return nil }
         let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
         var blockBuffer: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes,
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes,
                                                  blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
                                                  dataLength: bytes, flags: 0, blockBufferOut: &blockBuffer) == noErr,
               let blockBuffer else { return nil }
+        var totalLength = 0
         let appendStatus = CMBlockBufferAppendMemoryBlock(blockBuffer, memoryBlock: channelData[0],
                                                           blockLength: bytes, externalReferenceSource: nil,
                                                           externalReferenceDeallocator: nil, externalReferenceObject: nil,
-                                                          offsetToData: 0, dataLength: bytes, totalLength: &bytes)
+                                                          offsetToData: 0, dataLength: bytes, totalLength: &totalLength)
         guard appendStatus == noErr else { return nil }
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTime, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
-        let status = CMSampleBufferCreate(kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
+        let status = CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
                                           makeDataReadyCallback: nil, refcon: nil,
                                           formatDescription: formatDescription,
                                           sampleCount: Int(buffer.frameLength), sampleTimingEntriesCount: 1,
-                                          sampleTimingEntries: &timing, sampleSizes: nil, outSampleBuffer: &sampleBuffer)
+                                          sampleTimingEntries: &timing, sampleSizeEntryCount: 0,
+                                          sampleSizeArray: nil, sampleBufferOut: &sampleBuffer)
         guard status == noErr else { return nil }
         return sampleBuffer
     }
