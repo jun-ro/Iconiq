@@ -71,6 +71,36 @@ final class FileSessionStoreTests: XCTestCase {
         XCTAssertEqual(listed.map(\.id), [good.id])
     }
 
+    func testDamagedMetaWithTranscriptIsRecovered() async throws {
+        let session = meta(createdAt: Date(timeIntervalSince1970: 1_000))
+        try await store.save(session)
+        try await store.append([segment(0), segment(1)], to: session.id)
+        let file = root.appendingPathComponent(session.id.uuidString).appendingPathComponent("session.json")
+        try Data("not json".utf8).write(to: file)
+
+        let listed = try await store.list()
+        XCTAssertEqual(listed.map(\.id), [session.id])
+        XCTAssertEqual(listed.first?.phase, .needsNotes)
+        XCTAssertEqual(listed.first?.duration, 1.5)
+        let loaded = try await store.load(session.id)
+        XCTAssertEqual(loaded.title, "Recovered lecture")
+    }
+
+    func testAppendStillWritesWhenCallerIsCancelled() async throws {
+        let session = meta(createdAt: .now)
+        try await store.save(session)
+        let store = try XCTUnwrap(self.store)
+        let words = segment(7)
+        let task = Task {
+            while !Task.isCancelled { await Task.yield() }
+            try await store.append([words], to: session.id)
+        }
+        task.cancel()
+        try await task.value
+        let saved = try await store.transcript(session.id)
+        XCTAssertEqual(saved, [words])
+    }
+
     func testListEmptyWhenRootMissing() async throws {
         let listed = try await store.list()
         XCTAssertEqual(listed, [])

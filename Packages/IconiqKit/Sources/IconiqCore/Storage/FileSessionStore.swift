@@ -15,6 +15,8 @@ public enum FileSessionStoreError: Error, Equatable, Sendable {
 /// before writing, then fsyncs. A torn line that happens to decode is kept
 /// and terminated with a newline. Reads skip undecodable lines and apply
 /// last-line-per-id wins.
+///
+/// Writes ignore task cancellation, so stopping a session cannot drop its last words.
 public actor FileSessionStore: SessionStoring {
     public nonisolated let root: URL
     public nonisolated let voicesURL: URL
@@ -62,11 +64,13 @@ public actor FileSessionStore: SessionStoring {
             let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
             guard values?.isDirectory == true else { continue }
             let metaFile = entry.appendingPathComponent("session.json")
-            guard fm.fileExists(atPath: metaFile.path),
-                  let data = try? Data(contentsOf: metaFile),
-                  let meta = try? decoder.decode(SessionMeta.self, from: data)
-            else { continue } // One corrupt session must not hide the others.
-            metas.append(meta)
+            // One corrupt session must not hide the others.
+            if let data = try? Data(contentsOf: metaFile),
+               let meta = try? decoder.decode(SessionMeta.self, from: data) {
+                metas.append(meta)
+            } else if let meta = recoveredMeta(in: entry) {
+                metas.append(meta)
+            }
         }
         return metas.sorted { lhs, rhs in
             if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
@@ -76,19 +80,20 @@ public actor FileSessionStore: SessionStoring {
 
     public func load(_ id: UUID) async throws -> SessionMeta {
         try Task.checkCancellation()
-        let url = sessionDirectory(id).appendingPathComponent("session.json")
+        let dir = sessionDirectory(id)
+        let url = dir.appendingPathComponent("session.json")
+        if let data = try? Data(contentsOf: url),
+           let meta = try? decoder.decode(SessionMeta.self, from: data) {
+            return meta
+        }
+        if let meta = recoveredMeta(in: dir) { return meta }
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw FileSessionStoreError.sessionNotFound(id)
         }
-        do {
-            return try decoder.decode(SessionMeta.self, from: Data(contentsOf: url))
-        } catch {
-            throw FileSessionStoreError.corruptSession(id)
-        }
+        throw FileSessionStoreError.corruptSession(id)
     }
 
     public func save(_ meta: SessionMeta) async throws {
-        try Task.checkCancellation()
         let dir = sessionDirectory(meta.id)
         try ensureDirectory(dir)
         try atomicWrite(encoder.encode(meta), to: dir.appendingPathComponent("session.json"))
@@ -96,7 +101,6 @@ public actor FileSessionStore: SessionStoring {
 
     /// Idempotent: deleting a missing session is a no-op.
     public func delete(_ id: UUID) async throws {
-        try Task.checkCancellation()
         let dir = sessionDirectory(id)
         if FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.removeItem(at: dir)
@@ -106,7 +110,6 @@ public actor FileSessionStore: SessionStoring {
     // MARK: - Transcript
 
     public func append(_ segments: [TranscriptSegment], to id: UUID) async throws {
-        try Task.checkCancellation()
         let dir = sessionDirectory(id)
         try ensureDirectory(dir)
         let file = dir.appendingPathComponent("transcript.jsonl")
@@ -116,21 +119,7 @@ public actor FileSessionStore: SessionStoring {
         if !fm.fileExists(atPath: file.path) {
             try atomicWrite(Data(), to: file)
         } else {
-            let existing = try Data(contentsOf: file)
-            if !existing.isEmpty, existing.last != 0x0A {
-                // Torn final line from a crash mid-append.
-                let lastNewline = existing.lastIndex(of: 0x0A)
-                let tornStart = lastNewline.map { existing.index(after: $0) } ?? existing.startIndex
-                let torn = existing[tornStart...]
-                if (try? decoder.decode(TranscriptSegment.self, from: Data(torn))) != nil {
-                    prefix.append(0x0A) // Fully written, only the newline was lost.
-                } else {
-                    // Truncate the torn tail so the next line starts clean.
-                    let handle = try FileHandle(forUpdating: file)
-                    handle.truncateFile(atOffset: UInt64(tornStart))
-                    try? handle.close()
-                }
-            }
+            prefix = try repairTail(of: file)
         }
 
         guard !segments.isEmpty else { return }
@@ -154,17 +143,7 @@ public actor FileSessionStore: SessionStoring {
         }
         let file = dir.appendingPathComponent("transcript.jsonl")
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        let data = try Data(contentsOf: file)
-        guard !data.isEmpty else { return [] }
-
-        var byID: [Int: TranscriptSegment] = [:]
-        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            // Undecodable lines (torn tail, corruption) are skipped.
-            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line)) {
-                byID[segment.id] = segment // Last line per id wins.
-            }
-        }
-        return byID.values.sorted { $0.id < $1.id }
+        return try readTranscript(file)
     }
 
     // MARK: - Notes / plan
@@ -181,7 +160,6 @@ public actor FileSessionStore: SessionStoring {
     }
 
     public func save(_ notes: LectureNotes, for id: UUID) async throws {
-        try Task.checkCancellation()
         let dir = sessionDirectory(id)
         try ensureDirectory(dir)
         try atomicWrite(encoder.encode(notes), to: dir.appendingPathComponent("notes.json"))
@@ -199,7 +177,6 @@ public actor FileSessionStore: SessionStoring {
     }
 
     public func save(_ plan: ScenePlan, for id: UUID) async throws {
-        try Task.checkCancellation()
         let dir = sessionDirectory(id)
         try ensureDirectory(dir)
         try atomicWrite(encoder.encode(plan), to: dir.appendingPathComponent("plan.json"))
@@ -225,12 +202,53 @@ public actor FileSessionStore: SessionStoring {
     }
 
     public func save(_ voices: [VoiceProfile]) async throws {
-        try Task.checkCancellation()
         try ensureDirectory(voicesURL.deletingLastPathComponent())
         try atomicWrite(encoder.encode(voices), to: voicesURL)
     }
 
     // MARK: - Helpers
+
+    /// Returns bytes to write before the next line. Reads only the last byte unless the final line is torn,
+    /// because this runs every few seconds on a file that grows all lecture.
+    private func repairTail(of file: URL) throws -> Data {
+        let handle = try FileHandle(forUpdating: file)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        guard size > 0 else { return Data() }
+        try handle.seek(toOffset: size - 1)
+        if try handle.read(upToCount: 1)?.first == 0x0A { return Data() }
+
+        let existing = try Data(contentsOf: file)
+        let tornStart = existing.lastIndex(of: 0x0A).map { existing.index(after: $0) } ?? existing.startIndex
+        if (try? decoder.decode(TranscriptSegment.self, from: Data(existing[tornStart...]))) != nil {
+            return Data([0x0A]) // Fully written, only the newline was lost.
+        }
+        try handle.truncate(atOffset: UInt64(tornStart))
+        return Data()
+    }
+
+    /// `session.json` is missing or damaged but the transcript survived: keep the lecture reachable.
+    private func recoveredMeta(in directory: URL) -> SessionMeta? {
+        guard let id = UUID(uuidString: directory.lastPathComponent) else { return nil }
+        let file = directory.appendingPathComponent("transcript.jsonl")
+        guard let segments = try? readTranscript(file), let last = segments.last else { return nil }
+        let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate
+        return SessionMeta(
+            id: id, title: "Recovered lecture", createdAt: created ?? .distantPast,
+            duration: last.end, phase: .needsNotes, engine: .nemotron
+        )
+    }
+
+    private func readTranscript(_ file: URL) throws -> [TranscriptSegment] {
+        var byID: [Int: TranscriptSegment] = [:]
+        for line in try Data(contentsOf: file).split(separator: 0x0A, omittingEmptySubsequences: true) {
+            // Undecodable lines (torn tail, corruption) are skipped.
+            if let segment = try? decoder.decode(TranscriptSegment.self, from: Data(line)) {
+                byID[segment.id] = segment // Last line per id wins.
+            }
+        }
+        return byID.values.sorted { $0.id < $1.id }
+    }
 
     private func sessionDirectory(_ id: UUID) -> URL {
         root.appendingPathComponent(id.uuidString, isDirectory: true)
