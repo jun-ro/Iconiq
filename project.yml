@@ -1,5 +1,7 @@
-# project.yml - single source of truth for Iconiq.xcodeproj (generated, never hand-edited).
-name: Iconiq
+# project.yml - single source of truth for IconiqLab.xcodeproj (generated, never hand-edited).
+# Iconiq Lab (branch agent/speech-lab only, never merged): throwaway diagnostic
+# app with its own bundle id so it installs beside the real Iconiq app.
+name: IconiqLab
 
 options:
   minimumXcodeGenVersion: 2.49.0
@@ -21,7 +23,7 @@ packages:
     path: Packages/IconiqKit
 
 targets:
-  Iconiq:
+  IconiqLab:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
@@ -33,31 +35,20 @@ targets:
         product: IconiqCore
       - package: IconiqKit
         product: IconiqSpeech
-      - package: IconiqKit
-        product: IconiqCleanup
-      - package: IconiqKit
-        product: IconiqCloud
-      - package: IconiqKit
-        product: IconiqSync
-      - package: IconiqKit
-        product: IconiqMedia
-      - package: IconiqKit
-        product: IconiqUI
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Iconiq
-        NSMicrophoneUsageDescription: "Iconiq uses the microphone to record lectures so it can turn the speech into text and notes."
-        NSSpeechRecognitionUsageDescription: "Iconiq uses speech recognition to turn recordings into text."
-        UIBackgroundModes: [audio, processing]
-        BGTaskSchedulerPermittedIdentifiers: [io.github.junro.iconiq.media]
+        CFBundleDisplayName: Iconiq Lab
+        NSMicrophoneUsageDescription: "Iconiq Lab uses the microphone only for live speech diagnostics on this phone. Audio is transcribed on-device and live transcripts never leave the app."
+        # `audio` keeps live transcription running with the screen locked.
+        UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIUserInterfaceStyle: Dark
         UILaunchStoryboardName: LaunchScreen
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.junro.iconiq
-        PRODUCT_NAME: Iconiq
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.junro.iconiq.lab
+        PRODUCT_NAME: IconiqLab
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: "NO"
@@ -68,10 +59,10 @@ targets:
         CODE_SIGN_IDENTITY: ""
 
 schemes:
-  Iconiq:
+  IconiqLab:
     build:
       targets:
-        Iconiq: all
+        IconiqLab: all
     run:
       config: Debug
     archive:
