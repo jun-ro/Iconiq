@@ -123,6 +123,8 @@ public final class AppController: AppControlling {
         session.onDiscarded = { [weak self] id in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                // Together, so the list never shows a session that is gone.
+                self.sessions.removeAll { $0.id == id }
                 if self.live?.meta.id == id { self.live = nil }
                 await self.finisher.endRecording(id)
                 await self.reloadSessions()
