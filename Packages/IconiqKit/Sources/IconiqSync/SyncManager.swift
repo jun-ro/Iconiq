@@ -427,7 +427,7 @@ public actor SyncManager: SyncManaging {
     private func manifestKey(sessionID: UUID, settings: SyncSettings) -> String {
         var target = settings.kind.rawValue
         if settings.kind == .tailscale, let url = settings.serverURL {
-            target += "." + SyncFileHash.sha256Hex(data: Data(url.absoluteString.utf8)).prefix(12)
+            target += ".(SyncFileHash.sha256Hex(data: Data(url.absoluteString.utf8)).prefix(12))"
         }
         return "sync.manifest.\(target).\(sessionID.uuidString)"
     }
