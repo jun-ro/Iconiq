@@ -77,7 +77,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IconiqSyncTests",
-            dependencies: ["IconiqSync"],
+            dependencies: ["IconiqSync", "IconiqCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
