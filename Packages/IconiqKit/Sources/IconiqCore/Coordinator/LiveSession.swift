@@ -798,6 +798,21 @@ public final class LiveSession: LiveSessionControlling {
     private func mergeSegment(_ segment: TranscriptSegment) {
         if let index = segmentIndexByID[segment.id], segments.indices.contains(index) {
             segments[index] = segment
+            return
+        }
+        // Keep `segments` sorted by id even when the speech, frames and
+        // ticker paths interleave their results on the main actor.
+        if let last = segments.last, last.id > segment.id {
+            var lo = 0
+            var hi = segments.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if segments[mid].id < segment.id { lo = mid + 1 } else { hi = mid }
+            }
+            segments.insert(segment, at: lo)
+            for index in lo..<segments.count {
+                segmentIndexByID[segments[index].id] = index
+            }
         } else {
             segmentIndexByID[segment.id] = segments.count
             segments.append(segment)

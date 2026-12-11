@@ -97,6 +97,16 @@ public actor SessionFinisher {
             }
         }
 
+        // Gap-filled segments carry later ids than the live segments that
+        // followed them. Renumber chronologically (atomically, when the
+        // store is file-backed) so id order matches reading order before
+        // notes cite segment ids.
+        if recovery.transcriptComplete {
+            let current = (try? await deps.store.transcript(id)) ?? []
+            renumberChronologically(current, id: id)
+            if Task.isCancelled { return }
+        }
+
         // 2. Safety audio goes away only now: transcript complete and saved.
         persist(recovery, in: directory)
         if recovery.transcriptComplete, !deps.keepAudio {
@@ -284,5 +294,35 @@ public actor SessionFinisher {
 
     private func persist(_ recovery: SessionRecovery, in directory: URL) {
         try? SessionRecoveryStore.save(recovery, in: directory)
+    }
+
+    /// Rewrites the transcript file with ids reassigned in start-time order
+    /// when they are not already. Only the file-backed store can be rewritten
+    /// this way; other stores keep append order (ids still increase, and the
+    /// detail screen is responsible for display order there).
+    private func renumberChronologically(_ segments: [TranscriptSegment], id: UUID) {
+        guard let fileStore = deps.store as? FileSessionStore, segments.count > 1 else { return }
+        let chronological = segments.sorted { lhs, rhs in
+            lhs.start != rhs.start ? lhs.start < rhs.start : lhs.id < rhs.id
+        }
+        let needsRewrite = zip(segments, chronological).contains { $0.id != $1.id }
+            || segments.map(\.id) != chronological.map(\.id)
+        guard needsRewrite else { return }
+        let renumbered = chronological.enumerated().map { index, segment in
+            TranscriptSegment(id: index, words: segment.words)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .secondsSince1970
+        var data = Data()
+        for segment in renumbered {
+            guard let line = try? encoder.encode(segment) else { return }
+            data.append(line)
+            data.append(0x0A)
+        }
+        let file = fileStore.root
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+            .appendingPathComponent("transcript.jsonl")
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }
