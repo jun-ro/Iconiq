@@ -106,9 +106,12 @@ final class ModelManagerTests: XCTestCase {
         let blocked = FakeInstaller(model: .voiceMatch, unavailable: "Needs iOS 26")
         let manager = ModelManager(installers: [installed, missing, blocked])
 
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
-        XCTAssertEqual(await manager.state(of: .speakerFocus), .notInstalled(approximateBytes: 999))
-        XCTAssertEqual(await manager.state(of: .voiceMatch), .unavailable(reason: "Needs iOS 26"))
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .installed)
+        let missingState = await manager.state(of: .speakerFocus)
+        XCTAssertEqual(missingState, .notInstalled(approximateBytes: 999))
+        let blockedState = await manager.state(of: .voiceMatch)
+        XCTAssertEqual(blockedState, .unavailable(reason: "Needs iOS 26"))
     }
 
     func testInstallSuccessAndUpdatesSequence() async {
@@ -126,7 +129,8 @@ final class ModelManagerTests: XCTestCase {
         _ = await waitUntil { collector.states.contains(.installed) }
         consumer.cancel()
 
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .installed)
         XCTAssertEqual(collector.states.first, .notInstalled(approximateBytes: 1234))
         XCTAssertEqual(collector.states.last, .installed)
         XCTAssertTrue(collector.downloadingFractions.contains(0.25))
@@ -138,7 +142,8 @@ final class ModelManagerTests: XCTestCase {
         let manager = ModelManager(installers: [fake])
         await manager.install(.nemotronSpeech, allowCellular: true)
         XCTAssertEqual(fake.installCallCount, 0)
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .installed)
     }
 
     func testConcurrentInstallCallsJoinRunningInstall() async {
@@ -150,21 +155,25 @@ final class ModelManagerTests: XCTestCase {
         await first
         await second
         XCTAssertEqual(fake.installCallCount, 1)
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .installed)
     }
 
     func testCancelStopsInstallAndReportsNotInstalled() async {
         let fake = FakeInstaller(model: .nemotronSpeech, stepProgress: Array(repeating: 0.5, count: 100), stepDelay: .milliseconds(20))
         let manager = ModelManager(installers: [fake])
         let installing = Task { await manager.install(.nemotronSpeech, allowCellular: false) }
-        XCTAssertTrue(await waitUntil { fake.installCallCount == 1 })
+        let started = await waitUntil { fake.installCallCount == 1 }
+        XCTAssertTrue(started)
 
         await manager.cancel(.nemotronSpeech)
         await installing.value
 
         XCTAssertTrue(fake.sawCancellation)
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .notInstalled(approximateBytes: 1234))
-        XCTAssertFalse(await fake.isInstalled())
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .notInstalled(approximateBytes: 1234))
+        let isInstalled = await fake.isInstalled()
+        XCTAssertFalse(isInstalled)
     }
 
     func testCancelWithNothingRunningIsNoOp() async {
@@ -181,7 +190,8 @@ final class ModelManagerTests: XCTestCase {
         let state = await manager.state(of: .nemotronSpeech)
         guard case .failed(let message) = state else { return XCTFail("expected failed, got \(state)") }
         XCTAssertFalse(message.isEmpty)
-        XCTAssertFalse(await fake.isInstalled())
+        let isInstalled = await fake.isInstalled()
+        XCTAssertFalse(isInstalled)
     }
 
     func testRemoveDeletesAndReportsNotInstalled() async {
@@ -189,7 +199,8 @@ final class ModelManagerTests: XCTestCase {
         let manager = ModelManager(installers: [fake])
         try? await manager.remove(.nemotronSpeech)
         XCTAssertEqual(fake.removeCallCount, 1)
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .notInstalled(approximateBytes: 1234))
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .notInstalled(approximateBytes: 1234))
     }
 
     func testProgressEventsAreRateLimited() async {
@@ -264,7 +275,9 @@ final class ModelManagerTests: XCTestCase {
         await b
         XCTAssertEqual(speech.installCallCount, 1)
         XCTAssertEqual(speaker.installCallCount, 1)
-        XCTAssertEqual(await manager.state(of: .nemotronSpeech), .installed)
-        XCTAssertEqual(await manager.state(of: .speakerFocus), .installed)
+        let state = await manager.state(of: .nemotronSpeech)
+        XCTAssertEqual(state, .installed)
+        let speakerState = await manager.state(of: .speakerFocus)
+        XCTAssertEqual(speakerState, .installed)
     }
 }
