@@ -14,7 +14,7 @@ final class FileSessionStoreTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if let parent = root?.deletingLastComponent() {
+        if let parent = root?.deletingLastPathComponent() {
             try? FileManager.default.removeItem(at: parent)
         }
     }
@@ -214,7 +214,7 @@ final class FileSessionStoreTests: XCTestCase {
     }
 
     func testVoicesBesideSessionsRoundTrip() async throws {
-        XCTAssertEqual(store.voicesURL.deletingLastComponent(), root.deletingLastComponent())
+        XCTAssertEqual(store.voicesURL.deletingLastPathComponent(), root.deletingLastPathComponent())
         XCTAssertEqual(store.voicesURL.lastPathComponent, "voices.json")
         XCTAssertEqual(try await store.voices(), [])
 

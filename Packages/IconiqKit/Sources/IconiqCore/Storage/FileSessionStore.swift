@@ -21,7 +21,7 @@ public actor FileSessionStore: SessionStoring {
 
     public init(root: URL) {
         self.root = root
-        self.voicesURL = root.deletingLastComponent().appendingPathComponent("voices.json")
+        self.voicesURL = root.deletingLastPathComponent().appendingPathComponent("voices.json")
     }
 
     /// `Application Support/Sessions`, falling back to a temporary
@@ -33,7 +33,7 @@ public actor FileSessionStore: SessionStoring {
     }
 
     public nonisolated static var defaultVoicesURL: URL {
-        defaultRoot.deletingLastComponent().appendingPathComponent("voices.json")
+        defaultRoot.deletingLastPathComponent().appendingPathComponent("voices.json")
     }
 
     private let encoder: JSONEncoder = {
@@ -226,7 +226,7 @@ public actor FileSessionStore: SessionStoring {
 
     public func save(_ voices: [VoiceProfile]) async throws {
         try Task.checkCancellation()
-        try ensureDirectory(voicesURL.deletingLastComponent())
+        try ensureDirectory(voicesURL.deletingLastPathComponent())
         try atomicWrite(encoder.encode(voices), to: voicesURL)
     }
 
@@ -248,7 +248,7 @@ public actor FileSessionStore: SessionStoring {
     }
 
     private func atomicWrite(_ data: Data, to url: URL) throws {
-        try ensureDirectory(url.deletingLastComponent())
+        try ensureDirectory(url.deletingLastPathComponent())
         try data.write(
             to: url,
             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
