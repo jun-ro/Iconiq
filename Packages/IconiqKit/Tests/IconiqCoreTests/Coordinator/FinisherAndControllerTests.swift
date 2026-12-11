@@ -236,15 +236,15 @@ final class FinisherAndControllerTests: XCTestCase {
         let controller = world.makeController()
         XCTAssertEqual(controller.preferredEngine, .nemotron)
         XCTAssertTrue(controller.autoMakeMedia)
-        XCTAssertFalse(controller.cleanupEnabled)
+        XCTAssertTrue(controller.cleanupEnabled, "speech cleanup is on until the user turns it off")
         XCTAssertFalse(controller.keepAudio)
         controller.preferredEngine = .apple
-        controller.cleanupEnabled = true
+        controller.cleanupEnabled = false
         controller.keepAudio = true
         controller.autoMakeMedia = false
         let again = world.makeController()
         XCTAssertEqual(again.preferredEngine, .apple)
-        XCTAssertTrue(again.cleanupEnabled)
+        XCTAssertFalse(again.cleanupEnabled)
         XCTAssertTrue(again.keepAudio)
         XCTAssertFalse(again.autoMakeMedia)
     }
