@@ -1,0 +1,85 @@
+import Foundation
+import IconiqCore
+#if canImport(Speech)
+import Speech
+#endif
+
+/// Simple construction helpers for the app target. Everything that needs a
+/// model or a microphone is created lazily by the returned values; nothing
+/// here downloads or records.
+public enum SpeechFactory {
+    /// Makes a speech engine for an engine id. The Apple engine requires
+    /// iOS 26 at runtime; on older systems use `.nemotron`.
+    public static func makeEngine(_ id: SpeechEngineID) -> any SpeechEngine {
+        switch id {
+        case .apple:
+            if #available(iOS 26, *) {
+                #if canImport(Speech)
+                return AppleSpeechEngine()
+                #endif
+            }
+            return NemotronSpeechEngine()
+        case .nemotron:
+            return NemotronSpeechEngine()
+        }
+    }
+
+    /// Apple speech is the default on iOS 26+ where the device supports
+    /// it; Nemotron is the default (and only) option below iOS 26.
+    public static func recommendedDefaultID() -> SpeechEngineID {
+        if isAppleSpeechSupportedByDevice() {
+            return .apple
+        }
+        return .nemotron
+    }
+
+    /// Whether the engine can be used on this device right now.
+    /// - Apple: iOS 26+, `SpeechTranscriber` available, current locale
+    ///   supported (assets themselves are installed separately).
+    /// - Nemotron: the verified model is downloaded and has passed its
+    ///   on-device self-test (see `NemotronInstaller`).
+    public static func isUsable(_ id: SpeechEngineID) async -> Bool {
+        switch id {
+        case .apple:
+            return isAppleSpeechSupportedByDevice()
+        case .nemotron:
+            return await NemotronInstaller().isInstalled()
+        }
+    }
+
+    public static func isAppleSpeechSupportedByDevice() -> Bool {
+        guard #available(iOS 26, *) else { return false }
+        #if canImport(Speech)
+        guard SpeechTranscriber.isAvailable else { return false }
+        // `supportedLocale(equivalentTo:)` is async; the synchronous
+        // `supportedLocales` list covers the same check here.
+        let current = Locale.current
+        return SpeechTranscriber.supportedLocales.contains { $0.identifier == current.identifier }
+            || SpeechTranscriber.supportedLocales.contains { $0.language.languageCode == current.language.languageCode }
+        #else
+        return false
+        #endif
+    }
+
+    /// All model installers provided by this module, in display order.
+    public static func allInstallers() -> [any ModelInstalling] {
+        [
+            AppleSpeechInstaller(),
+            NemotronInstaller(),
+            SpeakerFocusInstaller(),
+            VoiceMatchInstaller(),
+        ]
+    }
+
+    public static func makeMicrophoneCapture(audioFileURL: URL? = nil) -> any AudioCapturing {
+        MicrophoneCapture(audioFileURL: audioFileURL)
+    }
+
+    public static func makeSpeakerTracker() -> any SpeakerTracking {
+        SpeakerTracker()
+    }
+
+    public static func makeVoiceEmbedder() -> any VoiceMatching {
+        VoiceEmbedder()
+    }
+}
