@@ -40,21 +40,17 @@ public enum SpeechFactory {
     public static func isUsable(_ id: SpeechEngineID) async -> Bool {
         switch id {
         case .apple:
-            return isAppleSpeechSupportedByDevice()
+            return await isAppleSpeechSupportedByDevice()
         case .nemotron:
             return await NemotronInstaller().isInstalled()
         }
     }
 
-    public static func isAppleSpeechSupportedByDevice() -> Bool {
+    public static func isAppleSpeechSupportedByDevice() async -> Bool {
         guard #available(iOS 26, *) else { return false }
         #if canImport(Speech)
         guard SpeechTranscriber.isAvailable else { return false }
-        // `supportedLocale(equivalentTo:)` is async; the synchronous
-        // `supportedLocales` list covers the same check here.
-        let current = Locale.current
-        return SpeechTranscriber.supportedLocales.contains { $0.identifier == current.identifier }
-            || SpeechTranscriber.supportedLocales.contains { $0.language.languageCode == current.language.languageCode }
+        return await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) != nil
         #else
         return false
         #endif

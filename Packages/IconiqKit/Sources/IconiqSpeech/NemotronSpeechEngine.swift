@@ -133,7 +133,9 @@ public actor NemotronSpeechEngine: SpeechEngine {
         started = true
         finished = false
 
-        let stream = AsyncThrowingStream<SpeechEvent, Error>(bufferingPolicy: .bounded(maxBufferSize: 256)) { continuation in
+        // Unbounded on purpose: settled words must never be dropped by a
+        // buffering policy. Feed pacing bounds growth in practice.
+        let stream = AsyncThrowingStream<SpeechEvent, Error>(bufferingPolicy: .unbounded) { continuation in
             self.continuation = continuation
         }
         return stream

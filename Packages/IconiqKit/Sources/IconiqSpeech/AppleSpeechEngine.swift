@@ -137,11 +137,14 @@ public actor AppleSpeechEngine: SpeechEngine {
             self.inputConverter = AVAudioConverter(from: sourceFormat, to: format)
         }
 
-        let stream = AsyncThrowingStream<SpeechEvent, Error>(bufferingPolicy: .bounded(maxBufferSize: 256)) { continuation in
+        // Unbounded on purpose: settled words must never be dropped by a
+        // buffering policy. Feed pacing (one chunk per feed call) bounds
+        // growth while the consumer is keeping up.
+        let stream = AsyncThrowingStream<SpeechEvent, Error>(bufferingPolicy: .unbounded) { continuation in
             self.outputContinuation = continuation
         }
 
-        let (inputSequence, inputContinuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bounded(maxBufferSize: 256))
+        let (inputSequence, inputContinuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(max: 256))
         self.inputContinuation = inputContinuation
 
         resultsTask = Task { [weak self] in

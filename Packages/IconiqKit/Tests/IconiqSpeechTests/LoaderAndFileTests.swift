@@ -110,7 +110,7 @@ actor ScriptedEngine: SpeechEngine {
     func prepare() async throws { prepared = true }
 
     func start(locale: Locale) async throws -> AsyncThrowingStream<SpeechEvent, Error> {
-        let (stream, continuation) = AsyncThrowingStream<SpeechEvent, Error>.makeStream(bufferingPolicy: .bounded(maxBufferSize: 64))
+        let (stream, continuation) = AsyncThrowingStream<SpeechEvent, Error>.makeStream(bufferingPolicy: .unbounded)
         self.continuation = continuation
         return stream
     }

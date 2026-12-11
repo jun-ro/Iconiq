@@ -74,7 +74,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         started = true
         lock.unlock()
 
-        let stream = AsyncThrowingStream<CaptureEvent, Error>(bufferingPolicy: .bounded(maxBufferSize: 128)) { continuation in
+        let stream = AsyncThrowingStream<CaptureEvent, Error>(bufferingPolicy: .bufferingOldest(max: 128)) { continuation in
             lock.lock()
             self.continuation = continuation
             lock.unlock()
