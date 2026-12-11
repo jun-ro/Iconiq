@@ -33,6 +33,10 @@ public final class VideoWriter: @unchecked Sendable {
     private var finished = false
     private var cancelledFlag = false
     private var lastFrameTime = CMTime.zero
+    /// Samples written so far. The audio track has no gaps: pauses are written as silence, so
+    /// sound and picture cannot drift apart.
+    private var audioPosition: Int64 = 0
+    private var openAudio: [URL: AVAudioFile] = [:]
 
     public init(outputURL: URL, width: Int = 1920, height: Int = 1080, fps: Int = 30) {
         self.width = width
@@ -48,10 +52,14 @@ public final class VideoWriter: @unchecked Sendable {
         return cancelledFlag
     }
 
+    /// Stops writing and deletes the unfinished file.
     public func cancel() {
-        lock.lock(); cancelledFlag = true; lock.unlock()
-        videoInput?.markAsFinished()
-        audioInput?.markAsFinished()
+        let writer = lock.withLock { () -> AVAssetWriter? in
+            cancelledFlag = true
+            return self.writer
+        }
+        if writer?.status == .writing { writer?.cancelWriting() }
+        try? FileManager.default.removeItem(at: temporaryURL)
     }
 
     public func start() throws {
@@ -127,7 +135,8 @@ public final class VideoWriter: @unchecked Sendable {
     }
 
     /// Appends one frame. Caller renders; this converts into a pooled BGRA buffer and appends.
-    public func appendFrame(image: CGImage, presentationTime: CMTime) throws {
+    /// `progress` (0 to 1) draws the line along the bottom of the video.
+    public func appendFrame(image: CGImage, presentationTime: CMTime, progress: Double? = nil) throws {
         guard let videoInput, let adaptor, let pool else {
             throw VideoWriterError.setupFailed("call start() first")
         }
@@ -151,10 +160,10 @@ public final class VideoWriter: @unchecked Sendable {
                     frameError = VideoWriterError.appendFailed("pixel buffer pool exhausted")
                     return
                 }
-                frameError = append(buffer: buffer, image: image, time: presentationTime, adaptor: adaptor)
+                frameError = append(buffer: buffer, image: image, time: presentationTime, progress: progress, adaptor: adaptor)
                 return
             }
-            frameError = append(buffer: pixelBuffer, image: image, time: presentationTime, adaptor: adaptor)
+            frameError = append(buffer: pixelBuffer, image: image, time: presentationTime, progress: progress, adaptor: adaptor)
         }
         if let frameError {
             throw frameError
@@ -162,7 +171,7 @@ public final class VideoWriter: @unchecked Sendable {
         lock.lock(); lastFrameTime = presentationTime; lock.unlock()
     }
 
-    private func append(buffer: CVPixelBuffer, image: CGImage, time: CMTime, adaptor: AVAssetWriterInputPixelBufferAdaptor) -> VideoWriterError? {
+    private func append(buffer: CVPixelBuffer, image: CGImage, time: CMTime, progress: Double?, adaptor: AVAssetWriterInputPixelBufferAdaptor) -> VideoWriterError? {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
@@ -176,58 +185,97 @@ public final class VideoWriter: @unchecked Sendable {
         context.setFillColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        if let progress {
+            context.scaleBy(x: CGFloat(width) / SceneRenderer.width, y: CGFloat(height) / SceneRenderer.height)
+            SceneRenderer.drawProgressBar(in: context, fraction: progress)
+        }
         if !adaptor.append(buffer, withPresentationTime: time) {
             return .appendFailed(writer?.error?.localizedDescription ?? "video append failed at \(CMTimeGetSeconds(time))s")
         }
         return nil
     }
 
-    /// Appends one sentence audio file (uniform format from `SpeechNarrator`, or a same-format
-    /// stand-in) starting at `startTime`, sample buffers in presentation order.
-    public func appendAudio(fileURL: URL, at startTime: CMTime) throws {
-        try appendAudio(fileURL: fileURL, at: startTime, startOffset: 0, duration: .infinity)
+    /// One narration file and the time it starts in the video.
+    public struct AudioClip: Sendable {
+        public var fileURL: URL
+        public var start: TimeInterval
+
+        public init(fileURL: URL, start: TimeInterval) {
+            self.fileURL = fileURL
+            self.start = start
+        }
     }
 
-    /// Appends a slice of one sentence file. `at` is the timeline time of `startOffset` in the
-    /// file. The pipeline feeds slices in step with video frames: AVAssetWriter stalls either
-    /// input when the other runs far ahead of the shared timeline.
-    public func appendAudio(fileURL: URL, at startTime: CMTime, startOffset: TimeInterval, duration: TimeInterval) throws {
+    /// Writes the sound track up to `end` seconds: the clips where they play, silence elsewhere.
+    /// Call it again with a later `end` to continue. The pipeline feeds sound in step with the
+    /// picture, because AVAssetWriter stalls one input when the other runs far ahead.
+    public func appendAudio(clips: [AudioClip], upTo end: TimeInterval) throws {
         guard let audioInput else { throw VideoWriterError.setupFailed("call start() first") }
-        if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
-        let file = try AVAudioFile(forReading: fileURL)
-        let format = file.processingFormat
-        guard let fmtDesc = audioFormatDescription(format: format) else {
-            throw VideoWriterError.appendFailed("cannot describe audio format \(format)")
+        let rate = SpeechNarrator.sampleRate
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: true),
+              let description = audioFormatDescription(format: format) else {
+            throw VideoWriterError.appendFailed("cannot describe the audio format")
         }
-        let startFrame = Int64(startOffset * format.sampleRate)
-        guard startFrame < Int64(file.length) else { return }
-        let endFrame: Int64 = duration.isFinite
-            ? min(Int64(file.length), startFrame + Int64(duration * format.sampleRate))
-            : Int64(file.length)
-        file.framePosition = startFrame
-        let chunkFrames: AVAudioFrameCount = 1024
-        while file.framePosition < endFrame {
+        let target = Int64((end * rate).rounded())
+        while audioPosition < target {
             if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames) else {
+            let count = AVAudioFrameCount(min(4096, target - audioPosition))
+            guard let chunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count), let output = chunk.floatChannelData?[0] else {
                 throw VideoWriterError.appendFailed("audio buffer allocation failed")
             }
-            let framesToRead = min(chunkFrames, AVAudioFrameCount(endFrame - file.framePosition))
-            try file.read(into: buffer, frameCount: framesToRead)
-            if buffer.frameLength == 0 { break }
-            let position = CMTime(value: file.framePosition - Int64(buffer.frameLength) - startFrame,
-                                  timescale: Int32(format.sampleRate))
-            let pts = CMTimeAdd(startTime, position)
-            let duration = CMTime(value: Int64(buffer.frameLength), timescale: Int32(format.sampleRate))
+            chunk.frameLength = count
+            output.update(repeating: 0, count: Int(count))
+            for clip in clips {
+                try copy(clip, into: output, from: audioPosition, count: Int64(count))
+            }
             try waitReady(audioInput, field: "audio")
-            guard let sampleBuffer = makeSampleBuffer(buffer: buffer, formatDescription: fmtDesc,
-                                                      presentationTime: pts, duration: duration) else {
+            let scale = CMTimeScale(rate)
+            guard let sample = makeSampleBuffer(buffer: chunk, formatDescription: description,
+                                                presentationTime: CMTime(value: audioPosition, timescale: scale),
+                                                duration: CMTime(value: 1, timescale: scale)) else {
                 throw VideoWriterError.appendFailed("cannot build audio sample buffer")
             }
-            if !audioInput.append(sampleBuffer) {
+            guard audioInput.append(sample) else {
                 throw VideoWriterError.appendFailed(writer?.error?.localizedDescription ?? "audio append failed")
             }
+            audioPosition += Int64(count)
         }
     }
+
+    /// Adds the part of `clip` that plays inside the chunk starting at sample `position`.
+    private func copy(_ clip: AudioClip, into output: UnsafeMutablePointer<Float>, from position: Int64, count: Int64) throws {
+        let file: AVAudioFile
+        if let open = openAudio[clip.fileURL] {
+            file = open
+        } else {
+            file = try AVAudioFile(forReading: clip.fileURL)
+            openAudio[clip.fileURL] = file
+        }
+        let format = file.processingFormat
+        guard format.sampleRate == SpeechNarrator.sampleRate, format.channelCount == 1 else {
+            throw VideoWriterError.appendFailed("unexpected narration format \(format)")
+        }
+        let clipStart = Int64((clip.start * format.sampleRate).rounded())
+        let from = max(position, clipStart)
+        let to = min(position + count, clipStart + file.length)
+        guard from < to else { return }
+        if file.framePosition != from - clipStart { file.framePosition = from - clipStart }
+        var written = Int(from - position)
+        var left = Int(to - from)
+        while left > 0 {
+            guard let piece = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(left)) else {
+                throw VideoWriterError.appendFailed("audio buffer allocation failed")
+            }
+            try file.read(into: piece, frameCount: AVAudioFrameCount(left))
+            guard piece.frameLength > 0, let samples = piece.floatChannelData?[0] else { return }
+            for i in 0..<Int(piece.frameLength) { output[written + i] += samples[i] }
+            written += Int(piece.frameLength)
+            left -= Int(piece.frameLength)
+        }
+    }
+
+    /// Narration files are no longer needed once their scene is written.
+    public func closeAudioFiles() { openAudio = [:] }
 
     private func audioFormatDescription(format: AVAudioFormat) -> CMAudioFormatDescription? {
         var description: CMAudioFormatDescription?
@@ -255,13 +303,14 @@ public final class VideoWriter: @unchecked Sendable {
             return nil
         }
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTime, decodeTimeStamp: .invalid)
+        var sampleSize = MemoryLayout<Float>.size
         var sampleBuffer: CMSampleBuffer?
         let status = CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
                                           makeDataReadyCallback: nil, refcon: nil,
                                           formatDescription: formatDescription,
                                           sampleCount: Int(buffer.frameLength), sampleTimingEntryCount: 1,
-                                          sampleTimingArray: &timing, sampleSizeEntryCount: 0,
-                                          sampleSizeArray: nil, sampleBufferOut: &sampleBuffer)
+                                          sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+                                          sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer)
         guard status == noErr else { return nil }
         return sampleBuffer
     }
@@ -285,10 +334,7 @@ public final class VideoWriter: @unchecked Sendable {
         guard let writer, let video, let audio else {
             throw VideoWriterError.finishFailed("writer inputs missing")
         }
-        if isCancelled {
-            writer.cancelWriting()
-            throw VideoWriterError.cancelled
-        }
+        if isCancelled { throw VideoWriterError.cancelled }
         video.markAsFinished()
         audio.markAsFinished()
         let semaphore = DispatchSemaphore(value: 0)

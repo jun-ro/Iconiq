@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import IconiqCore
 @testable import IconiqMedia
@@ -99,6 +100,7 @@ final class SceneRendererTests: XCTestCase {
         XCTAssertGreaterThan(image.width, 10)
         XCTAssertGreaterThan(image.height, 10)
         XCTAssertGreaterThan(distinctColors(image), 2)
+        add(XCTAttachment(image: UIImage(cgImage: image)))
     }
 
     func testKaTeXRejectsInvalidLaTeX() async {
@@ -113,6 +115,68 @@ final class SceneRendererTests: XCTestCase {
             }
         } catch {
             XCTFail("unexpected error \(error)")
+        }
+    }
+
+    /// Equation images must not come out upside down.
+    func testEquationTileKeepsItsTopAtTheTop() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let tile = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 600, height: 300), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 150))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 150, width: 600, height: 150))
+        }.cgImage)
+        var scene = MediaTestData.plan.scenes[1]
+        scene.reveals = []
+        scene.content.equation?.steps = [WorkedEquation.Step(id: "e1", latex: "x")]
+        let still = try SceneRenderer.finalStill(scene: scene, timing: timing(for: scene), equationTiles: ["e1": tile])
+        var pixels = [UInt8](repeating: 0, count: 1920 * 1080 * 4)
+        let context = try XCTUnwrap(CGContext(data: &pixels, width: 1920, height: 1080, bitsPerComponent: 8, bytesPerRow: 1920 * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(still, in: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        func firstRow(_ match: (Int) -> Bool) -> Int? { (0..<1080).first { match(($0 * 1920 + 960) * 4) } }
+        let red = try XCTUnwrap(firstRow { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 })
+        let blue = try XCTUnwrap(firstRow { pixels[$0 + 2] > 200 && pixels[$0] < 60 && pixels[$0 + 1] < 60 })
+        XCTAssertLessThan(red, blue)
+    }
+
+    /// Longest text the validator allows must still fit, or good scenes would be thrown away.
+    func testTextAtTheValidatorLimitsFits() throws {
+        func text(_ count: Int) -> String {
+            String(String(repeating: "light energy moves water ", count: 20).prefix(count)).trimmingCharacters(in: .whitespaces)
+        }
+        let limits = ScenePlanValidator.Limits()
+        let items = (1...6).map { SceneItem(id: "e\($0)", text: text(limits.maxBulletLength), label: "15 March 1912") }
+        let nodes = (1...6).map { SceneItem(id: "e\($0)", text: text(limits.maxNodeLabelLength)) }
+        let edges = (1...5).map { SceneFlow.Edge(from: "e\($0)", to: "e\($0 + 1)", label: "then it becomes") }
+        let contents: [(String, SceneContent)] = [
+            ("bullets", SceneContent(bullets: items)),
+            ("timeline", SceneContent(timeline: items)),
+            ("flow", SceneContent(flow: SceneFlow(nodes: nodes, edges: edges))),
+            ("table", SceneContent(comparison: SceneTable(
+                columns: (0..<4).map { _ in text(limits.maxCellLength) },
+                rows: (0..<6).map { SceneTable.Row(id: "r\($0)", cells: (0..<4).map { _ in text(limits.maxCellLength) }) }))),
+            ("check", SceneContent(check: RecallCheck(question: text(180), answer: text(180)))),
+            ("graph", SceneContent(graph: SceneGraph(
+                xLabel: text(28), yLabel: text(28), xRange: [0, 6.5], yRange: [-2, 2],
+                series: (1...3).map { SceneGraph.Series(id: "g\($0)", label: text(28), kind: .sine, coefficients: [Double($0) * 0.5, 1, 0]) }))),
+        ]
+        for (name, content) in contents {
+            var scene = MediaTestData.plan.scenes[0]
+            scene.heading = text(limits.maxHeadingLength)
+            scene.reveals = []
+            scene.content = content
+            do {
+                let still = try SceneRenderer.finalStill(scene: scene, timing: timing(for: scene))
+                let attachment = XCTAttachment(image: UIImage(cgImage: still))
+                attachment.name = "limit-\(name)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            } catch {
+                XCTFail("\(name): \(error)")
+            }
         }
     }
 }

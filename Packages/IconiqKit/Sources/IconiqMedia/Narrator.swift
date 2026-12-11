@@ -31,43 +31,53 @@ public enum NarratorError: Error, Equatable, Sendable {
 /// Turns written text into speakable text: LaTeX commands and common symbols get spoken forms,
 /// so the synthesizer never reads a backslash out loud or chokes on `^` and `_`.
 public enum SpeechText {
+    private static let commands: [String: String] = [
+        "rightarrow": "leads to", "longrightarrow": "leads to", "to": "to",
+        "approx": "is approximately", "times": "times", "cdot": "times", "div": "divided by",
+        "pm": "plus or minus", "sqrt": "square root of", "neg": "not", "infty": "infinity",
+        "pi": "pi", "theta": "theta", "alpha": "alpha", "beta": "beta", "gamma": "gamma",
+        "delta": "delta", "Delta": "delta", "lambda": "lambda", "mu": "mu", "sigma": "sigma",
+        "omega": "omega", "sum": "the sum of", "int": "the integral of",
+        "leq": "is at most", "le": "is at most", "geq": "is at least", "ge": "is at least",
+        "neq": "is not equal to", "ne": "is not equal to", "mid": "given",
+        "sin": "sine", "cos": "cosine", "tan": "tangent", "ln": "natural log", "log": "log",
+    ]
+
+    private static let symbols: [(String, String)] = [
+        ("→", "leads to"), ("≈", "is approximately"), ("×", "times"), ("·", "times"), ("÷", "divided by"),
+        ("±", "plus or minus"), ("−", "minus"), ("√", "square root of"), ("π", "pi"), ("θ", "theta"),
+        ("Δ", "delta"), ("≤", "is at most"), ("≥", "is at least"), ("∞", "infinity"),
+        ("≠", "is not equal to"), ("²", "squared"), ("³", "cubed"), ("^", "to the power of"), ("_", " "),
+        ("{", " "), ("}", " "), ("\\", " "), ("|", "given"), ("%", "percent"), ("€", "euros"),
+        ("+", "plus"), ("=", "equals"),
+    ]
+
     public static func speakable(_ raw: String) -> String {
         var text = raw
-        let commands: [(String, String)] = [
-            ("\\rightarrow", " arrow "), ("\\longrightarrow", " arrow "), ("\\to", " to "),
-            ("\\approx", " is approximately "), ("\\times", " times "), ("\\cdot", " times "),
-            ("\\div", " divided by "), ("\\frac", " fraction "), ("\\sqrt", " square root of "),
-            ("\\neg", " not "), ("\\infty", " infinity "), ("\\pi", " pi "), ("\\theta", " theta "),
-            ("\\alpha", " alpha "), ("\\beta", " beta "), ("\\gamma", " gamma "), ("\\delta", " delta "),
-            ("\\Delta", " delta "), ("\\lambda", " lambda "), ("\\mu", " mu "), ("\\sigma", " sigma "),
-            ("\\leq", " is at most "), ("\\le", " is at most "), ("\\geq", " is at least "), ("\\ge", " is at least "),
-            ("\\neq", " is not equal to "), ("\\ne", " is not equal to "), ("\\mid", " given "),
-            ("\\text", " "), ("\\mathrm", " "), ("\\mathbf", " "), ("\\mathit", " "),
-            ("\\left", " "), ("\\right", " "), ("\\,", " "), ("\\;", " "), ("\\:", " "), ("\\ ", " "),
-        ]
-        for (command, replacement) in commands {
-            text = text.replacingOccurrences(of: command, with: replacement)
+        func replace(_ pattern: String, _ template: String) {
+            text = text.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
         }
-        // Any remaining \command is dropped rather than spoken.
-        if let regex = try? NSRegularExpression(pattern: "\\\\[a-zA-Z]+") {
-            let ns = text as NSString
-            text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        // "$x^2$" marks maths, "$5" is money.
+        replace(#"\$(?!\s)([^$]*[^\s$])\$(?!\d)"#, "$1")
+        replace(#"\$\s?(\d[\d,]*(?:\.\d+)?)"#, "$1 dollars")
+        text = text.replacingOccurrences(of: "$", with: " ")
+        replace(#"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}"#, " $1 over $2 ")
+        replace(#"\^\{?2\}?(?!\.?\d)"#, " squared ")
+        replace(#"\^\{?3\}?(?!\.?\d)"#, " cubed ")
+        replace(#"(?<=\d)\s?–\s?(?=\d)"#, " to ")
+        replace(#"\s*[–—]\s*"#, ", ")
+        // Whole command names only, so \left is never read as \le. Unknown ones are layout: drop them.
+        if let regex = try? NSRegularExpression(pattern: #"\\([a-zA-Z]+)"#) {
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+                guard let whole = Range(match.range, in: text), let name = Range(match.range(at: 1), in: text) else { continue }
+                text.replaceSubrange(whole, with: " " + (commands[String(text[name])] ?? "") + " ")
+            }
         }
-        let symbols: [(Character, String)] = [
-            ("→", " arrow "), ("≈", " is approximately "), ("×", " times "), ("·", " times "),
-            ("−", " minus "), ("–", " to "), ("—", " "), ("√", " square root of "),
-            ("π", " pi "), ("θ", " theta "), ("Δ", " delta "), ("≤", " is at most "),
-            ("≥", " is at least "), ("∞", " infinity "), ("≠", " is not equal to "),
-            ("^", " to the power "), ("_", " subscript "), ("{", " "), ("}", " "),
-            ("|", " given "), ("%", " percent "), ("$", " dollars "), ("€", " euros "),
-            ("+", " plus "), ("=", " equals "),
-        ]
-        for (symbol, replacement) in symbols {
-            text = text.replacingOccurrences(of: String(symbol), with: replacement)
+        for (symbol, words) in symbols {
+            text = text.replacingOccurrences(of: symbol, with: " " + words + " ")
         }
-        // Collapse whitespace left behind by substitutions.
-        let parts = text.split(whereSeparator: { $0.isWhitespace })
-        return parts.joined(separator: " ")
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return text.replacingOccurrences(of: #" ([,.;:?!])"#, with: "$1", options: .regularExpression)
     }
 }
 
@@ -78,35 +88,35 @@ public final class SpeechNarrator: SentenceNarrating, @unchecked Sendable {
     public static let sampleRate: Double = 44_100
     private let timeout: TimeInterval
 
-    public init(timeout: TimeInterval = 20) {
+    public init(timeout: TimeInterval = 60) {
         self.timeout = timeout
     }
 
-    /// Best installed voice for the language: exact locale first, then language code; premium
-    /// quality beats enhanced beats default. `nil` language means the device default voice.
+    /// Best installed voice. With a language, the exact region comes first. Without one, lectures
+    /// are English, so the best English voice wins. Premium beats enhanced beats standard, and
+    /// joke voices are never used.
     public static func bestVoice(language: String?) -> AVSpeechSynthesisVoice? {
-        let voices = AVSpeechSynthesisVoice.speechVoices()
-        guard let language, !language.isEmpty else {
-            return AVSpeechSynthesisVoice(language: Locale.current.language.languageCode?.identifier ?? "en")
-        }
-        let wanted = language.lowercased()
-        let languageCode = String(wanted.prefix(2))
-        func quality(_ voice: AVSpeechSynthesisVoice) -> Int {
+        let requested = language.flatMap { $0.isEmpty ? nil : $0 }
+        let wanted = (requested ?? "en-US").lowercased()
+        let languageCode = String(wanted.prefix { $0 != "-" && $0 != "_" })
+        let standard = AVSpeechSynthesisVoice(language: requested ?? "en-US")
+
+        func score(_ voice: AVSpeechSynthesisVoice) -> Int {
+            let quality: Int
             switch voice.quality {
-            case .premium: return 3
-            case .enhanced: return 2
-            default: return 1
+            case .premium: quality = 2
+            case .enhanced: quality = 1
+            default: quality = 0
             }
+            let exact = voice.language.lowercased() == wanted ? 1 : 0
+            let usual = voice.identifier == standard?.identifier ? 1 : 0
+            return (requested == nil ? quality * 4 + exact * 2 : exact * 8 + quality * 2) + usual
         }
-        let ranked = voices.filter {
-            $0.language.lowercased() == wanted || $0.language.lowercased().hasPrefix(languageCode)
-        }.sorted {
-            let aExact = $0.language.lowercased() == wanted
-            let bExact = $1.language.lowercased() == wanted
-            if aExact != bExact { return aExact }
-            return quality($0) > quality($1)
+        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+            let code = $0.language.lowercased()
+            return (code == languageCode || code.hasPrefix(languageCode + "-")) && !$0.voiceTraits.contains(.isNoveltyVoice)
         }
-        return ranked.first ?? AVSpeechSynthesisVoice(language: language)
+        return candidates.max { score($0) < score($1) } ?? standard
     }
 
     public func narrate(sentences: [String], into directory: URL, prefix: String, language: String?) async throws -> [SentenceAudio] {
@@ -125,6 +135,8 @@ public final class SpeechNarrator: SentenceNarrating, @unchecked Sendable {
             results.append(SentenceAudio(index: index, text: sentence, spokenText: spoken,
                                          fileURL: fileURL, duration: duration, voiceIdentifier: voice?.identifier))
         }
+        // It must outlive the last sentence: nothing else keeps it while it works.
+        withExtendedLifetime(synthesizer) {}
         return results
     }
 

@@ -61,4 +61,32 @@ final class ScenePlannerTests: XCTestCase {
             guard case ScenePlannerError.undecodable = error else { return XCTFail("wrong error \(error)") }
         }
     }
+
+    func testUnreadableReplyGetsASecondChance() async throws {
+        let llm = FakeLLM(replies: ["Sure, here is your plan!", MediaTestData.planJSON])
+        let result = try await ScenePlanner(llm: llm).plan(
+            session: UUID(), notes: MediaTestData.notes, segments: MediaTestData.segments)
+        XCTAssertEqual(llm.callCount, 2)
+        XCTAssertEqual(result.plan.scenes.count, 7)
+    }
+
+    func testModelIsToldTheShapeOfThePlan() async throws {
+        let llm = FakeLLM(replies: [MediaTestData.planJSON])
+        _ = try await ScenePlanner(llm: llm).plan(
+            session: UUID(), notes: MediaTestData.notes, segments: MediaTestData.segments)
+        let system = try XCTUnwrap(llm.requests.first?.system)
+        for field in ["narration", "sources", "reveals", "altText", "comparison", "coefficients"] {
+            XCTAssertTrue(system.contains(field), field)
+        }
+    }
+
+    func testRepeatedSceneIDKeepsOnlyOneScene() async throws {
+        var scenes = MediaTestData.plan.scenes
+        scenes.append(scenes[0])
+        let json = String(decoding: try JSONEncoder().encode(ScenePlan(title: "Twice", scenes: scenes)), as: UTF8.self)
+        let result = try await ScenePlanner(llm: FakeLLM(replies: [json])).plan(
+            session: UUID(), notes: MediaTestData.notes, segments: MediaTestData.segments)
+        XCTAssertEqual(result.plan.scenes.map(\.id), MediaTestData.plan.scenes.map(\.id))
+        XCTAssertEqual(result.droppedScenes, 1)
+    }
 }
