@@ -508,7 +508,7 @@ final class SafetyAudioWriter: @unchecked Sendable {
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsBigEndianKey: false,
             ]
-            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .PCMFormatInt16, interleaved: false)
+            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatInt16, interleaved: false)
         } else {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             let segmentURL = url.appendingPathComponent(Self.segmentName(index: segmentIndex))
@@ -518,12 +518,12 @@ final class SafetyAudioWriter: @unchecked Sendable {
                 AVNumberOfChannelsKey: 1,
                 AVEncoderBitRatePerChannelKey: 32_000,
             ]
-            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .PCMFormatFloat32, interleaved: false)
+            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         }
     }
 
     private func makeBuffer(samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        if format.commonFormat == .PCMFormatInt16 {
+        if format.commonFormat == .pcmFormatInt16 {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))) else { return nil }
             buffer.frameLength = AVAudioFrameCount(samples.count)
             guard let channel = buffer.int16ChannelData else { return nil }
