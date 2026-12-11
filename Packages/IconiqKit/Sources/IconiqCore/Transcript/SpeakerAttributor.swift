@@ -266,7 +266,7 @@ public struct SpeakerAttributor: Sendable {
         return copy
     }
 
-    private mutating func expirePending(into changed: [Int: TranscriptSegment], excluding: Set<Int>) {
+    private mutating func expirePending(into changed: inout [Int: TranscriptSegment], excluding: Set<Int>) {
         for id in pendingSegments.keys.sorted() where !excluding.contains(id) {
             guard let segment = pendingSegments[id] else { continue }
             let expired = expireWords(in: segment)

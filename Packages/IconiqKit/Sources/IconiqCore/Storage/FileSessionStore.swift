@@ -143,7 +143,7 @@ public actor FileSessionStore: SessionStoring {
         defer { try? handle.close() }
         handle.seekToEndOfFile()
         try handle.write(contentsOf: payload)
-        handle.synchronize()
+        try handle.synchronize()
     }
 
     public func transcript(_ id: UUID) async throws -> [TranscriptSegment] {
