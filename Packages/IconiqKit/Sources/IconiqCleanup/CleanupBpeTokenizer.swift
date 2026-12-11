@@ -104,9 +104,9 @@ nonisolated final class ByteLevelBpeTokenizer: Sendable {
                 || (byte >= 0xA1 && byte <= 0xAC)
                 || (byte >= 0xAE && byte <= 0xFF)
             if printable {
-                chars[byte] = Unicode.Scalar(UInt32(byte)) ?? Unicode.Scalar(0xFFFD)
+                chars[byte] = Unicode.Scalar(UInt32(byte)) ?? Unicode.Scalar(UInt32(0xFFFD))
             } else {
-                chars[byte] = Unicode.Scalar(next) ?? Unicode.Scalar(0xFFFD)
+                chars[byte] = Unicode.Scalar(next) ?? Unicode.Scalar(UInt32(0xFFFD))
                 next += 1
             }
         }
