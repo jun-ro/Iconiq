@@ -212,7 +212,7 @@ public actor ModelManager: ModelManaging {
     private func emit(_ state: ModelState, for model: ModelID) {
         guard var modelSubscribers = subscribers[model], !modelSubscribers.isEmpty else { return }
         for (id, continuation) in modelSubscribers {
-            if continuation.yield(state) == .terminated {
+            if case .terminated = continuation.yield(state) {
                 modelSubscribers[id] = nil
             }
         }
