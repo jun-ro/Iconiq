@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+
+/// Root object handed to the interface. Owns the single live session, the
+/// session list, persisted settings, and the `SessionFinisher` that runs at
+/// launch and after every Finish.
+@MainActor
+@Observable
+public final class AppController: AppControlling {
+    public private(set) var sessions: [SessionMeta] = []
+    public private(set) var isLoading = false
+    public private(set) var loadError: String? = nil
+    public private(set) var live: (any LiveSessionControlling)? = nil
+    public private(set) var syncedSessions: Set<UUID> = []
+
+    public var preferredEngine: SpeechEngineID {
+        didSet { deps.defaults.set(preferredEngine.rawValue, forKey: CoordinatorSettingsKey.preferredEngine) }
+    }
+    public var speakerFocusEnabled: Bool {
+        didSet { deps.defaults.set(speakerFocusEnabled, forKey: CoordinatorSettingsKey.speakerFocusEnabled) }
+    }
+    public var cleanupEnabled: Bool {
+        didSet { deps.defaults.set(cleanupEnabled, forKey: CoordinatorSettingsKey.cleanupEnabled) }
+    }
+    public var keepAudio: Bool {
+        didSet { deps.defaults.set(keepAudio, forKey: CoordinatorSettingsKey.keepAudio) }
+    }
+    public var autoMakeMedia: Bool {
+        didSet { deps.defaults.set(autoMakeMedia, forKey: CoordinatorSettingsKey.autoMakeMedia) }
+    }
+
+    public let models: any ModelManaging
+    public let provider: any ProviderConfiguring
+    public let llm: any LLMCompleting
+    public let sync: any SyncManaging
+
+    let deps: AppDependencies
+    let finisher: SessionFinisher
+    private var detailCache: [UUID: SessionDetail] = [:]
+
+    public init(deps: AppDependencies, finisher: SessionFinisher? = nil) {
+        self.deps = deps
+        self.finisher = finisher ?? SessionFinisher(deps: deps)
+        self.models = deps.models
+        self.provider = deps.provider
+        self.llm = deps.llm
+        self.sync = deps.sync
+
+        let storedEngine = deps.defaults.string(forKey: CoordinatorSettingsKey.preferredEngine)
+        self.preferredEngine = storedEngine.flatMap(SpeechEngineID.init(rawValue:)) ?? .nemotron
+        self.speakerFocusEnabled = deps.speakerFocusEnabledSetting
+        self.cleanupEnabled = deps.cleanupEnabledSetting
+        self.keepAudio = deps.keepAudio
+        self.autoMakeMedia = deps.autoMakeMedia
+    }
+
+    // MARK: - Sessions
+
+    public func refresh() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            // Never let launch recovery touch the session recording right now.
+            if live == nil {
+                await finisher.recoverAtLaunch()
+            }
+            sessions = try await deps.store.list()
+            loadError = nil
+        } catch {
+            loadError = String(describing: error)
+        }
+        await updateSyncedSessions()
+    }
+
+    public func startSession() async throws {
+        guard live == nil else { throw CoordinatorError.sessionAlreadyLive }
+        let now = deps.clock.now()
+        let meta = SessionMeta(
+            title: Self.dateTitle(now),
+            createdAt: now,
+            phase: .recording,
+            engine: preferredEngine
+        )
+        try await deps.store.save(meta)
+        try? SessionRecoveryStore.save(SessionRecovery(), in: deps.sessionDirectory(meta.id))
+
+        let session = LiveSession(
+            deps: deps,
+            meta: meta,
+            cleanupEnabled: cleanupEnabled,
+            speakerFocusEnabled: speakerFocusEnabled
+        )
+        session.onFinished = { [weak self] id in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.live = nil
+                await self.finisher.continueSession(id)
+                self.sessions = (try? await self.deps.store.list()) ?? self.sessions
+                await self.updateSyncedSessions()
+            }
+        }
+        live = session
+        do {
+            try await session.start()
+        } catch {
+            live = nil
+            await finisher.cancel(meta.id)
+            try? await deps.store.delete(meta.id)
+            throw error
+        }
+        sessions = (try? await deps.store.list()) ?? sessions
+    }
+
+    public func detail(for id: UUID) -> any SessionDetailControlling {
+        if let cached = detailCache[id] { return cached }
+        let meta = sessions.first(where: { $0.id == id })
+            ?? SessionMeta(id: id, title: "", engine: preferredEngine)
+        let detail = SessionDetail(deps: deps, finisher: finisher, meta: meta)
+        detailCache[id] = detail
+        return detail
+    }
+
+    public func delete(_ id: UUID) async {
+        if live?.meta.id == id {
+            await live?.discard()
+            live = nil
+        }
+        // Cancel finishing work first and wait for it, so no late write can
+        // resurrect the folder after deletion.
+        await finisher.cancel(id)
+        detailCache[id] = nil
+        try? await deps.store.delete(id)
+        sessions.removeAll { $0.id == id }
+        syncedSessions.remove(id)
+    }
+
+    // MARK: - Helpers
+
+    private func updateSyncedSessions() async {
+        var synced: Set<UUID> = []
+        for meta in sessions where await deps.sync.isSynced(meta.id) {
+            synced.insert(meta.id)
+        }
+        syncedSessions = synced
+    }
+
+    /// "10 Dec 2026 at 14:30" style title used until notes (or the user)
+    /// give the session a real title.
+    static func dateTitle(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+}
