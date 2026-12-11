@@ -63,7 +63,7 @@ public final class DemoApp: AppControlling {
         models = modelManager
         provider = DemoProvider()
         llm = DemoLLM()
-        sync = DemoSync(synced: syncedSessions, modelManager: modelManager)
+        sync = DemoSync(synced: [Self.bayesID, Self.supplyID], modelManager: modelManager)
 
         switch screen {
         case .live, .speakers, .notes:
