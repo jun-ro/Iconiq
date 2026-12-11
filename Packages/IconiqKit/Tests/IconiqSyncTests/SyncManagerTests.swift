@@ -163,7 +163,7 @@ final class SyncManagerTests: XCTestCase {
         await manager.syncNow()
         let first = dest.uploadedPaths().first ?? ""
         let components = first.split(separator: "/").map(String.init)
-        XCTAssertEqual(components.count, 4, first) // Iconiq / folder / file (+media-less)
+        XCTAssertEqual(components.count, 3, first) // Iconiq / folder / file
         let folder = components[1]
         XCTAssertFalse(folder.contains(".."), folder)
         XCTAssertFalse(folder.contains(":"), folder)

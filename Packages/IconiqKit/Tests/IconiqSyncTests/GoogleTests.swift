@@ -8,7 +8,7 @@ final class GoogleTests: XCTestCase {
 
     func testPKCEChallengeMatchesRFC7636Vector() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-        XCTAssertEqual(GoogleAuth.pkceChallenge(for: verifier), "E9Melhoa2OwvFrEMTJgaPA715vQpu-hh080bibg")
+        XCTAssertEqual(GoogleAuth.pkceChallenge(for: verifier), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
     }
 
     func testRedirectURIUsesReversedClientIDScheme() {

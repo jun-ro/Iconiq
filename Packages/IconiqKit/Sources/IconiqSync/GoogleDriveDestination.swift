@@ -301,10 +301,20 @@ public actor GoogleDriveDestination: SyncDestination {
     private func authorizedData(url: URL, method: String, jsonBody: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
         var token = try await tokenProvider(false)
         do {
-            return try await perform(url: url, method: method, jsonBody: jsonBody, token: token)
+            let result = try await perform(url: url, method: method, jsonBody: jsonBody, token: token)
+            if let error = Self.driveError(status: result.1.statusCode,
+                                           body: String(data: result.0, encoding: .utf8)) {
+                throw error
+            }
+            return result
         } catch SyncError.unauthorized {
             token = try await tokenProvider(true)
-            return try await perform(url: url, method: method, jsonBody: jsonBody, token: token)
+            let result = try await perform(url: url, method: method, jsonBody: jsonBody, token: token)
+            if let error = Self.driveError(status: result.1.statusCode,
+                                           body: String(data: result.0, encoding: .utf8)) {
+                throw error
+            }
+            return result
         }
     }
 
