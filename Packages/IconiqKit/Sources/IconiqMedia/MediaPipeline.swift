@@ -44,6 +44,8 @@ public struct MediaManifest: Codable, Hashable, Sendable {
 
     public var version: Int
     public var planHash: String
+    /// Scenes lost while planning. `droppedScenes` adds the ones lost while rendering.
+    public var droppedInPlan: Int?
     public var droppedScenes: Int
     public var warnings: [String]
     public var finished: Bool
@@ -52,6 +54,7 @@ public struct MediaManifest: Codable, Hashable, Sendable {
     public init(version: Int = 1, planHash: String, droppedScenes: Int = 0, warnings: [String] = [],
                 finished: Bool = false, scenes: [SceneRecord] = []) {
         self.version = version; self.planHash = planHash; self.droppedScenes = droppedScenes
+        self.droppedInPlan = droppedScenes
         self.warnings = warnings; self.finished = finished; self.scenes = scenes
     }
 
@@ -62,7 +65,7 @@ public struct MediaManifest: Codable, Hashable, Sendable {
 }
 
 /// `MediaProducing` actor: plan -> narrate -> render per scene -> join, with stills, a resumable
-/// manifest, a free-space check up front, and at most one job at a time.
+/// manifest and a free-space check up front. One job runs at a time; others wait their turn.
 public actor MediaPipeline: MediaProducing {
     private let store: any SessionStoring
     private let llm: any LLMCompleting
@@ -72,6 +75,7 @@ public actor MediaPipeline: MediaProducing {
 
     private var activeSession: UUID?
     private var activeTask: Task<Void, Never>?
+    private var waiting: [UUID] = []
     private var cancelledSessions: Set<UUID> = []
     private var continuations: [UUID: [UUID: AsyncStream<MediaStage>.Continuation]] = [:]
 
@@ -103,8 +107,14 @@ public actor MediaPipeline: MediaProducing {
     }
 
     public func cancel(session: UUID) async {
-        cancelledSessions.insert(session)
-        activeTask?.cancel()
+        if activeSession == session {
+            cancelledSessions.insert(session)
+            activeTask?.cancel()
+        } else if let index = waiting.firstIndex(of: session) {
+            waiting.remove(at: index)
+            broadcast(.paused, session: session)
+            finishStreams(session: session)
+        }
     }
 
     private func removeContinuation(session: UUID, token: UUID) {
@@ -123,19 +133,19 @@ public actor MediaPipeline: MediaProducing {
         for continuation in map.values { continuation.finish() }
     }
 
-    private func startIfNeeded(session: UUID) async {
-        if activeSession == session { return } // attach: existing job keeps running for this stream too
-        if let active = activeSession, active != session {
-            broadcast(.failed("Another media job is already running."), session: session)
-            finishStreams(session: session)
-            return
-        }
+    private func startIfNeeded(session: UUID) {
+        // A second caller for the same session follows the job that is already there.
+        if activeSession == session || waiting.contains(session) { return }
+        waiting.append(session)
+        startNext()
+    }
+
+    private func startNext() {
+        guard activeSession == nil, !waiting.isEmpty else { return }
+        let session = waiting.removeFirst()
         cancelledSessions.remove(session)
         activeSession = session
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            await self.execute(session: session)
-        }
+        activeTask = Task { await self.execute(session: session) }
     }
 
     // MARK: Job
@@ -143,25 +153,45 @@ public actor MediaPipeline: MediaProducing {
     private struct Cancelled: Error {}
 
     private func execute(session: UUID) async {
-        defer {
-            activeSession = nil
-            activeTask = nil
-        }
+        let outcome: MediaStage
         do {
-            let result = try await run(session: session)
-            broadcast(.finished(result), session: session)
-        } catch is Cancelled {
-            broadcast(.paused, session: session)
-        } catch let error as ScenePlannerError {
-            broadcast(.failed("Planning failed: \(error)"), session: session)
+            outcome = .finished(try await run(session: session))
         } catch {
-            if Task.isCancelled || cancelledSessions.contains(session) {
-                broadcast(.paused, session: session)
-            } else {
-                broadcast(.failed(String(describing: error)), session: session)
-            }
+            let stopped = error is Cancelled || Task.isCancelled || cancelledSessions.contains(session)
+            outcome = stopped ? .paused : .failed(Self.message(for: error))
         }
+        activeSession = nil
+        activeTask = nil
+        cancelledSessions.remove(session)
+        broadcast(outcome, session: session)
         finishStreams(session: session)
+        startNext()
+    }
+
+    /// Says what happened and what helps. These words are shown to the user as they are.
+    static func message(for error: Error) -> String {
+        switch error {
+        case PipelineError.insufficientDiskSpace:
+            return "There is not enough free space for a video. Free some space, then try again."
+        case PipelineError.noValidScenes, ScenePlannerError.insufficientScenes:
+            return "This lecture does not have enough clear content for a video yet."
+        case ScenePlannerError.undecodable, LLMError.truncated, LLMError.invalidResponse:
+            return "The model's lesson plan could not be read. Try again, or choose another model in Settings."
+        case LLMError.notConfigured:
+            return "No notes provider is set up. Add one in Settings to make videos."
+        case LLMError.unauthorized:
+            return "The provider refused the API key. Paste a new key in Settings."
+        case LLMError.refused(let reason):
+            return reason.isEmpty ? "The provider refused this request. Try another model in Settings." : reason
+        case LLMError.rateLimited, LLMError.server:
+            return "The provider is busy. Try again in a few minutes."
+        case LLMError.offline:
+            return "No internet. The video needs a connection to plan its scenes."
+        case is NarratorError:
+            return "The phone could not read the lesson aloud. Try again."
+        default:
+            return "The video could not be made. Try again."
+        }
     }
 
     private func checkCancelled(_ session: UUID) throws {
@@ -174,52 +204,51 @@ public actor MediaPipeline: MediaProducing {
         try checkFreeSpace(in: mediaDir)
 
         let manifestURL = mediaDir.appendingPathComponent("manifest.json")
-        var manifest = Self.loadManifest(from: manifestURL)
+        let saved = Self.loadManifest(from: manifestURL)
 
         let segments = try await store.transcript(session)
         let notes = try await store.notes(session) ?? LectureNotes()
 
         // Finished jobs are free to repeat.
-        if let manifest, manifest.finished,
+        if let saved, saved.finished,
            FileManager.default.fileExists(atPath: mediaDir.appendingPathComponent("video.mp4").path) {
-            let result = Self.result(from: manifest, mediaDir: mediaDir, plan: try await store.plan(session))
-            return result
+            return Self.result(from: saved, plan: try await store.plan(session))
         }
 
         let plan: ScenePlan
-        var dropped = manifest?.droppedScenes ?? 0
-        if let manifest, let saved = try await store.plan(session), Self.planHash(saved) == manifest.planHash {
-            plan = saved
+        var manifest: MediaManifest
+        if let found = saved, let savedPlan = try await store.plan(session), Self.planHash(savedPlan) == found.planHash {
+            plan = savedPlan
+            manifest = found
         } else {
             broadcast(.planning, session: session)
-            let planner = ScenePlanner(llm: llm)
-            let planned = try await planner.plan(session: session, notes: notes, segments: segments)
+            let planned = try await ScenePlanner(llm: llm).plan(session: session, notes: notes, segments: segments)
             try checkCancelled(session)
             try await store.save(planned.plan, for: session)
             plan = planned.plan
-            dropped = planned.droppedScenes
-            manifest = MediaManifest(planHash: Self.planHash(plan), droppedScenes: dropped)
+            manifest = MediaManifest(planHash: Self.planHash(plan), droppedScenes: planned.droppedScenes)
         }
-        guard var manifest else { throw Cancelled() }
-        manifest.planHash = Self.planHash(plan)
+        manifest.warnings = []
 
-        // Re-validate the (possibly resumed) plan; scenes that fail now are dropped, never looped on.
+        // The transcript may have changed since the plan was made: leave out scenes that no longer hold.
         let validation = ScenePlanValidator.validate(plan, segments: segments)
-        var scenes = plan.scenes.filter { validation.validSceneIDs.contains($0.id) }
-        if scenes.count < plan.scenes.count {
-            dropped += plan.scenes.count - scenes.count
-            manifest.warnings.append("Dropped \(plan.scenes.count - scenes.count) scene(s) that failed validation on resume.")
-        }
-        guard !scenes.isEmpty else {
-            throw PipelineError.noValidScenes
-        }
+        let scenes = plan.scenes.filter { validation.validSceneIDs.contains($0.id) }
+        guard !scenes.isEmpty else { throw PipelineError.noValidScenes }
+        var dropped = (manifest.droppedInPlan ?? 0) + plan.scenes.count - scenes.count
         manifest.droppedScenes = dropped
-        Self.save(manifest, to: manifestURL)
+        try Self.save(manifest, to: manifestURL)
 
         let audioDir = mediaDir.appendingPathComponent("audio", isDirectory: true)
         let stillsDir = mediaDir.appendingPathComponent("stills", isDirectory: true)
         try FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: stillsDir, withIntermediateDirectories: true)
+
+        // Typeset every equation now. WebKit may stop when the app is in the background, and the
+        // renderer keeps finished tiles. A failure here shows up again, and is handled, per scene.
+        for step in scenes.flatMap({ $0.content.equation?.steps ?? [] }) {
+            try checkCancelled(session)
+            _ = try? await equations.render(latex: step.latex)
+        }
 
         let writer = VideoWriter(outputURL: mediaDir.appendingPathComponent("video.mp4"),
                                  width: config.width, height: config.height, fps: config.fps)
@@ -230,7 +259,14 @@ public actor MediaPipeline: MediaProducing {
 
             for (sceneIndex, scene) in scenes.enumerated() {
                 try checkCancelled(session)
-                let prefix = Self.sanitized(scene.id)
+                func drop(_ reason: String) throws {
+                    manifest.warnings.append("Dropped scene \(scene.id): \(reason)")
+                    dropped += 1
+                    manifest.droppedScenes = dropped
+                    try Self.save(manifest, to: manifestURL)
+                }
+                // The number keeps names apart when two ids differ only in punctuation.
+                let prefix = "\(sceneIndex + 1)-" + Self.sanitized(scene.id)
                 broadcast(.narrating(done: sceneIndex, total: scenes.count), session: session)
 
                 // Narration: reuse persisted per-sentence audio when the manifest says it is done.
@@ -246,15 +282,10 @@ public actor MediaPipeline: MediaProducing {
                     manifest.upsert(MediaManifest.SceneRecord(
                         id: scene.id, status: "narrated", duration: 0,
                         audioFiles: narrated.map { $0.fileURL.lastPathComponent }))
-                    Self.save(manifest, to: manifestURL)
+                    try Self.save(manifest, to: manifestURL)
                 }
 
-                var starts: [TimeInterval] = []
-                var cursor: TimeInterval = 0
-                for audio in sentenceAudios { starts.append(cursor); cursor += audio.duration }
-                let isCheck = scene.content.check != nil
-                let tail: TimeInterval = isCheck ? 2.2 : 0.9 // recall answers land after a real pause
-                let timing = SceneTiming(duration: cursor + tail, sentenceStarts: starts)
+                let timing = Self.timing(for: scene, durations: sentenceAudios.map(\.duration))
 
                 // Equation tiles are rendered (and cached) before any frame of this scene is drawn.
                 var tiles: [String: CGImage] = [:]
@@ -265,10 +296,8 @@ public actor MediaPipeline: MediaProducing {
                             tiles[step.id] = tile
                         }
                     } catch {
-                        manifest.warnings.append("Dropped scene \(scene.id): equation rendering failed (\(error)).")
-                        manifest.droppedScenes += 1
-                        dropped += 1
-                        Self.save(manifest, to: manifestURL)
+                        try checkCancelled(session)
+                        try drop("equation could not be typeset (\(error)).")
                         continue
                     }
                 }
@@ -278,13 +307,9 @@ public actor MediaPipeline: MediaProducing {
                 // renderer rejects here is dropped before anything was appended for it.
                 let still: CGImage
                 do {
-                    still = try SceneRenderer.finalStill(scene: scene, timing: timing, sceneIndex: sceneIndex,
-                                                         sceneCount: scenes.count, equationTiles: tiles)
+                    still = try SceneRenderer.finalStill(scene: scene, timing: timing, equationTiles: tiles)
                 } catch {
-                    manifest.warnings.append("Dropped scene \(scene.id): \(error).")
-                    manifest.droppedScenes += 1
-                    dropped += 1
-                    Self.save(manifest, to: manifestURL)
+                    try drop("\(error).")
                     continue
                 }
                 if config.proofCheck {
@@ -294,61 +319,47 @@ public actor MediaPipeline: MediaProducing {
                 }
                 let stillName = prefix + ".png"
                 let stillURL = stillsDir.appendingPathComponent(stillName)
-                if let data = UIImage(cgImage: still).pngData() {
-                    try data.write(to: stillURL, options: .atomic)
-                }
+                guard let png = UIImage(cgImage: still).pngData() else { throw PipelineError.stillFailed }
+                try png.write(to: stillURL, options: .atomic)
                 stills.append(MediaResult.Still(id: scene.id, fileName: "stills/" + stillName, altText: scene.altText))
 
-                let frameCount = max(1, Int(ceil(timing.duration * Double(config.fps))))
-                var lastImage: CGImage?
-                var lastImageTime: TimeInterval = -1
-                // Audio is fed in slices alongside the frames (0.25 s lookahead): AVAssetWriter
-                // stalls either input when the other runs far ahead of the shared timeline.
-                var audioCursors: [Int: TimeInterval] = [:]
-                func feedAudio(upTo sceneTime: TimeInterval) throws {
-                    for audio in sentenceAudios {
-                        let sentenceStart = timing.start(ofSentence: audio.index)
-                        let cursor = audioCursors[audio.index] ?? 0
-                        let target = min(audio.duration, max(0, sceneTime - sentenceStart))
-                        if target > cursor + 0.001 {
-                            try writer.appendAudio(
-                                fileURL: audio.fileURL,
-                                at: CMTime(seconds: globalTime + sentenceStart + cursor, preferredTimescale: 600),
-                                startOffset: cursor, duration: target - cursor)
-                            audioCursors[audio.index] = target
-                        }
-                    }
+                // Scenes start on a frame boundary, so frame times stay evenly spaced.
+                let fps = Double(config.fps)
+                let frameCount = max(1, Int(ceil(timing.duration * fps)))
+                let sceneEnd = globalTime + Double(frameCount) / fps
+                let clips = sentenceAudios.map {
+                    VideoWriter.AudioClip(fileURL: $0.fileURL, start: globalTime + timing.start(ofSentence: $0.index))
                 }
+                var drawn: (image: CGImage, time: TimeInterval)?
                 for frame in 0..<frameCount {
                     if frame % 30 == 0 {
                         try checkCancelled(session)
                         await Task.yield()
                     }
-                    let t = Double(frame) / Double(config.fps)
-                    let image: CGImage
-                    if let lastImage, Self.canReuse(lastImageAt: lastImageTime, now: t, scene: scene, timing: timing) {
-                        image = lastImage
-                    } else {
-                        image = try autoreleasepool {
-                            try SceneRenderer.render(scene: scene, timing: timing, time: t,
-                                                     sceneIndex: sceneIndex, sceneCount: scenes.count, equationTiles: tiles)
-                        }
-                        lastImage = image
-                        lastImageTime = t
-                    }
+                    let t = Double(frame) / fps
                     try autoreleasepool {
-                        try writer.appendFrame(image: image, presentationTime: CMTime(seconds: globalTime + t, preferredTimescale: 600))
+                        let image: CGImage
+                        if let drawn, SceneRenderer.isUnchanged(from: drawn.time, to: t, scene: scene, timing: timing) {
+                            image = drawn.image
+                        } else {
+                            image = try SceneRenderer.render(scene: scene, timing: timing, time: t, equationTiles: tiles)
+                            drawn = (image, t)
+                        }
+                        try writer.appendFrame(
+                            image: image, presentationTime: CMTime(seconds: globalTime + t, preferredTimescale: 90_000),
+                            progress: (Double(sceneIndex) + Double(frame + 1) / Double(frameCount)) / Double(scenes.count))
                     }
-                    try feedAudio(upTo: t + 0.25)
+                    try writer.appendAudio(clips: clips, upTo: min(sceneEnd, globalTime + t + 0.25))
                 }
-                try feedAudio(upTo: timing.duration + 1)
-                globalTime += timing.duration
+                try writer.appendAudio(clips: clips, upTo: sceneEnd)
+                writer.closeAudioFiles()
+                globalTime = sceneEnd
                 manifest.upsert(MediaManifest.SceneRecord(
                     id: scene.id, status: "rendered", duration: timing.duration,
                     audioFiles: sentenceAudios.map { $0.fileURL.lastPathComponent }, stillFileName: stillName))
-                manifest.droppedScenes = dropped
-                Self.save(manifest, to: manifestURL)
+                try Self.save(manifest, to: manifestURL)
             }
+            guard !stills.isEmpty else { throw PipelineError.noValidScenes }
 
             let duration = try writer.finish()
             let finalURL = mediaDir.appendingPathComponent("video.mp4")
@@ -357,8 +368,9 @@ public actor MediaPipeline: MediaProducing {
             }
             try FileManager.default.moveItem(at: writer.temporaryURL, to: finalURL)
             manifest.finished = true
-            manifest.droppedScenes = dropped
-            Self.save(manifest, to: manifestURL)
+            try Self.save(manifest, to: manifestURL)
+            // The narration is inside the video now. Left-over files would only take space.
+            try? FileManager.default.removeItem(at: audioDir)
             return MediaResult(videoFileName: "video.mp4", videoDuration: duration, stills: stills, droppedScenes: dropped)
         } catch {
             writer.cancel()
@@ -371,6 +383,7 @@ public actor MediaPipeline: MediaProducing {
     private enum PipelineError: Error, Equatable {
         case noValidScenes
         case insufficientDiskSpace(bytes: Int64)
+        case stillFailed
     }
 
     private func checkFreeSpace(in directory: URL) throws {
@@ -403,16 +416,30 @@ public actor MediaPipeline: MediaProducing {
         return try? JSONDecoder().decode(MediaManifest.self, from: data)
     }
 
-    static func save(_ manifest: MediaManifest, to url: URL) {
+    static func save(_ manifest: MediaManifest, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(manifest) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        try encoder.encode(manifest).write(to: url, options: .atomic)
     }
 
-    static func result(from manifest: MediaManifest, mediaDir: URL, plan: ScenePlan?) -> MediaResult {
-        let altByID = Dictionary(uniqueKeysWithValues: (plan?.scenes ?? []).map { ($0.id, $0.altText) })
+    /// When each sentence starts. A recall check leaves a real pause between question and answer,
+    /// so there is time to think.
+    static func timing(for scene: TeachingScene, durations: [TimeInterval]) -> SceneTiming {
+        let isCheck = scene.content.check != nil
+        let answer = isCheck ? SceneRenderer.answerSentence(in: scene) : nil
+        var starts: [TimeInterval] = []
+        var cursor: TimeInterval = 0.3
+        for (index, duration) in durations.enumerated() {
+            if index == answer { cursor += 2.5 }
+            starts.append(cursor)
+            cursor += duration + 0.15
+        }
+        let tail: TimeInterval = isCheck ? (answer == nil ? 2.5 + SceneRenderer.answerHold : 2.5) : 0.9
+        return SceneTiming(duration: cursor + tail, sentenceStarts: starts)
+    }
+
+    static func result(from manifest: MediaManifest, plan: ScenePlan?) -> MediaResult {
+        let altByID = Dictionary((plan?.scenes ?? []).map { ($0.id, $0.altText) }, uniquingKeysWith: { first, _ in first })
         let stills = manifest.scenes.compactMap { record -> MediaResult.Still? in
             guard let name = record.stillFileName else { return nil }
             return MediaResult.Still(id: record.id, fileName: "stills/" + name, altText: altByID[record.id] ?? "")
@@ -431,21 +458,6 @@ public actor MediaPipeline: MediaProducing {
             out.append(SentenceAudio(index: i, text: "", spokenText: "", fileURL: url, duration: duration))
         }
         return out
-    }
-
-    /// True when nothing animates between `lastImageAt` and `now`: no reveal starts in between and
-    /// the last reveal's 0.45 s ease has finished.
-    static func canReuse(lastImageAt: TimeInterval, now: TimeInterval, scene: TeachingScene, timing: SceneTiming) -> Bool {
-        var revealTimes: [TimeInterval] = []
-        for reveal in scene.reveals { revealTimes.append(timing.start(ofSentence: reveal.sentence)) }
-        if scene.content.check != nil, !scene.reveals.contains(where: { $0.element == "answer" }) {
-            let lastStart = timing.sentenceStarts.last ?? 0
-            revealTimes.append(lastStart + 1.0)
-        }
-        for start in revealTimes {
-            if now >= start && lastImageAt < start + 0.45 { return false }
-        }
-        return now - lastImageAt < 1.0 || revealTimes.isEmpty
     }
 
     /// Vision OCR proof check: warns (once, in the manifest) when the recogniser reads almost none

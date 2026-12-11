@@ -17,21 +17,25 @@ public protocol EquationRendering: Sendable {
     func render(latex: String) async throws -> CGImage
 }
 
-/// KaTeX in a fixed, offline `WKWebView`: non-persistent store, bundled files only, all other
-/// navigation cancelled, `trust` off, `throwOnError` on, and a hard deadline on every stage
-/// (a hung web process abandons the stage instead of hanging the caller). The LaTeX reaches
-/// JavaScript as a JSON string value, never by interpolation into HTML or script source.
+enum EquationTile {
+    /// Pixels per point in a tile. Higher than the video needs, so type stays sharp.
+    static let scale: CGFloat = 3
+    static let fontSize: CGFloat = 46
+    /// Scale that gives equations about 64-point type in the 1080p frame.
+    static let displayScale: CGFloat = 64 / fontSize
+}
+
+/// KaTeX in a fixed, offline `WKWebView`. The script, styles and fonts are placed inside the page
+/// itself, so the page has no reason to load anything, and every later navigation is refused.
+/// The LaTeX reaches JavaScript as a function argument, never as script or HTML text. Every stage
+/// has a deadline, so a hung web process cannot hang the caller.
 public final class KaTeXEquationRenderer: EquationRendering, @unchecked Sendable {
     private let cacheDirectory: URL?
     private let timeout: TimeInterval
 
-    public init(cacheDirectory: URL? = nil, timeout: TimeInterval = 10) {
+    public init(cacheDirectory: URL? = nil, timeout: TimeInterval = 15) {
         self.cacheDirectory = cacheDirectory
         self.timeout = timeout
-    }
-
-    static func bundleDirectory() -> URL? {
-        Bundle.module.url(forResource: "KaTeX", withExtension: nil)
     }
 
     static func cacheKey(for latex: String) -> String {
@@ -39,229 +43,217 @@ public final class KaTeXEquationRenderer: EquationRendering, @unchecked Sendable
     }
 
     public func render(latex: String) async throws -> CGImage {
-        if let cacheDirectory {
-            let file = cacheDirectory.appendingPathComponent(Self.cacheKey(for: latex) + ".png")
-            if let data = try? Data(contentsOf: file), let image = UIImage(data: data), let cg = image.cgImage {
-                return cg
-            }
+        let cacheFile = cacheDirectory?.appendingPathComponent(Self.cacheKey(for: latex) + ".png")
+        if let cacheFile, let data = try? Data(contentsOf: cacheFile), let cached = UIImage(data: data)?.cgImage {
+            return cached
         }
-        guard let bundle = Self.bundleDirectory(),
-              FileManager.default.fileExists(atPath: bundle.appendingPathComponent("katex.min.js").path) else {
-            throw EquationRendererError.bundleMissing
-        }
-        let host = await MainActor.run { EquationWebViewHost(bundleDirectory: bundle, timeout: timeout) }
-        let image = try await host.render(latex: latex)
-        if let cacheDirectory {
+        guard let page = Self.page else { throw EquationRendererError.bundleMissing }
+        let host = await EquationWebViewHost(timeout: timeout)
+        let image = try await host.render(latex: latex, page: page)
+        if let cacheFile, let cacheDirectory, let data = UIImage(cgImage: image).pngData() {
+            // The cache only saves time. Without it the equation is typeset again.
             try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-            let file = cacheDirectory.appendingPathComponent(Self.cacheKey(for: latex) + ".png")
-            if let data = UIImage(cgImage: image).pngData() {
-                try? data.write(to: file, options: .atomic)
-            }
+            try? data.write(to: cacheFile, options: .atomic)
         }
         return image
     }
+
+    /// The whole page in one string. Built once; nil when the bundled files are missing.
+    static let page: String? = {
+        guard let folder = Bundle.module.url(forResource: "KaTeX", withExtension: nil),
+              let script = try? String(contentsOf: folder.appendingPathComponent("katex.min.js"), encoding: .utf8),
+              let rawStyles = try? String(contentsOf: folder.appendingPathComponent("katex.min.css"), encoding: .utf8),
+              let fonts = try? FileManager.default.contentsOfDirectory(
+                  at: folder.appendingPathComponent("fonts"), includingPropertiesForKeys: nil) else { return nil }
+        var styles = rawStyles
+        for font in fonts where font.pathExtension == "woff2" {
+            guard let data = try? Data(contentsOf: font) else { return nil }
+            styles = styles.replacingOccurrences(
+                of: "url(fonts/\(font.lastPathComponent))",
+                with: "url(data:font/woff2;base64,\(data.base64EncodedString()))")
+        }
+        return """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>\(styles)</style>
+        <style>
+          html,body{margin:0;padding:0;background:transparent;}
+          body{font-size:\(Int(EquationTile.fontSize))px;color:#FFF3E0;padding:24px;white-space:nowrap;}
+          #m{display:inline-block;padding:6px 8px;}
+          .katex{font-size:1em;color:#FFF3E0;}
+        </style>
+        <script>\(script)</script>
+        </head><body><span id="m"></span></body></html>
+        """
+    }()
 }
 
-/// One-shot resume box: the first caller to claim it wins, later resumes are dropped.
+/// One-shot resume box: the first result wins, later ones are dropped.
 private final class StageBox<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Error>?
-    private var claimed = false
 
-    func set(_ continuation: CheckedContinuation<T, Error>) {
-        lock.lock(); defer { lock.unlock() }
+    init(_ continuation: CheckedContinuation<T, Error>) {
         self.continuation = continuation
     }
 
     func resume(with result: Result<T, Error>) {
-        lock.lock()
-        if claimed {
-            lock.unlock()
-            return
+        let waiting = lock.withLock { () -> CheckedContinuation<T, Error>? in
+            defer { continuation = nil }
+            return continuation
         }
-        claimed = true
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(with: result)
+        waiting?.resume(with: result)
     }
+}
+
+/// Values handed back from WebKit callbacks, which all arrive on the main thread.
+private struct Handoff<Value>: @unchecked Sendable {
+    let value: Value
 }
 
 @MainActor
 private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
-    private let bundleDirectory: URL
+    private static let canvas = CGSize(width: 2600, height: 700)
     private let timeout: TimeInterval
-    private var loadCompletion: (@Sendable (Result<Void, Error>) -> Void)?
+    private var loadBox: StageBox<Void>?
+    private var didLoad = false
 
-    init(bundleDirectory: URL, timeout: TimeInterval) {
-        self.bundleDirectory = bundleDirectory
+    init(timeout: TimeInterval) {
         self.timeout = timeout
     }
 
-    private static let template = """
-    <!doctype html><html><head><meta charset="utf-8">
-    <link rel="stylesheet" href="katex.min.css">
-    <style>
-      html,body{margin:0;padding:0;background:transparent;}
-      body{font-size:46px;color:#FFF3E0;text-align:center;padding:18px 24px;}
-      #m{display:inline-block;}
-      .katex{color:#FFF3E0;}
-    </style>
-    <script src="katex.min.js"></script>
-    </head><body><span id="m"></span></body></html>
-    """
-
-    /// Runs one WebKit stage with a deadline. If the stage never calls back (hung web process,
-    /// no window server in a logic-test host), the deadline resumes the stage as timed out and
-    /// the caller moves on; late callbacks are dropped by the box.
-    private func stage<T>(_ start: @escaping @Sendable (@escaping @Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
-        let box = StageBox<T>()
-        let limit = timeout
-        let deadline = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
-            box.resume(with: .failure(EquationRendererError.timedOut))
-        }
-        defer { deadline.cancel() }
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            box.set(continuation)
-            start { result in
-                box.resume(with: result)
+    /// Runs one WebKit stage with a deadline.
+    private func stage<T>(_ start: (StageBox<T>) -> Void) async throws -> T {
+        let limit = max(0.1, timeout)
+        var deadline: Task<Void, Never>?
+        defer { deadline?.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            let box = StageBox<T>(continuation)
+            deadline = Task {
+                try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+                if !Task.isCancelled { box.resume(with: .failure(EquationRendererError.timedOut)) }
             }
+            start(box)
         }
     }
 
-    private func evaluate(_ view: WKWebView, script: String) async throws -> Any? {
-        try await stage { resume in
-            view.evaluateJavaScript(script) { value, error in
-                if let error {
-                    resume(.failure(error))
-                } else {
-                    resume(.success(value))
-                }
-            }
-        }
-    }
-
-    func render(latex: String) async throws -> CGImage {
+    func render(latex: String, page: String) async throws -> CGImage {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1400, height: 520), configuration: configuration)
+        let view = WKWebView(frame: CGRect(origin: .zero, size: Self.canvas), configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
         view.navigationDelegate = self
+        // WebKit may stop drawing a page that is in no window, so it sits behind the app's own views.
+        Self.window?.insertSubview(view, at: 0)
+        defer {
+            view.navigationDelegate = nil
+            view.removeFromSuperview()
+        }
 
-        try await load(into: view)
+        try await stage { (box: StageBox<Void>) in
+            loadBox = box
+            view.loadHTMLString(page, baseURL: nil)
+        }
 
-        let json = (try? JSONSerialization.data(withJSONObject: [latex])) ?? Data("[]".utf8)
-        let texJSON = String(data: json, encoding: .utf8) ?? "\"\""
-        // texJSON is `["..."]`; the script needs just the quoted string as a JS value.
-        let texLiteral = String(texJSON.dropFirst().dropLast())
+        // Every font is built into the page. Ask for each one directly: `document.fonts.ready` waits
+        // for the page to be drawn, which may never happen while it is off screen.
         let script = """
-        window.__error = null;
+        const target = document.getElementById('m');
         try {
-          katex.render(\(texLiteral), document.getElementById('m'),
-            {throwOnError: true, trust: false, strict: 'error'});
-        } catch (e) { window.__error = String((e && e.message) || e); }
-        'rendered';
+          katex.render(latex, target, {throwOnError: true, trust: false, strict: 'ignore', displayMode: false, maxSize: 20});
+        } catch (error) { return {error: String((error && error.message) || error)}; }
+        await Promise.all(Array.from(document.fonts).map(font => font.load().catch(() => null)));
+        const box = target.getBoundingClientRect();
+        return {x: box.x, y: box.y, width: box.width, height: box.height};
         """
-        _ = try await evaluate(view, script: script)
-        let errorValue = try await evaluate(view, script: "window.__error")
-        if let message = errorValue as? String, !message.isEmpty {
-            throw EquationRendererError.kaTeX(message)
+        let reply: Handoff<[String: Any]> = try await stage { box in
+            view.callAsyncJavaScript(script, arguments: ["latex": latex], in: nil, in: .page) { result in
+                switch result {
+                case .success(let value):
+                    box.resume(with: .success(Handoff(value: value as? [String: Any] ?? [:])))
+                case .failure(let error):
+                    box.resume(with: .failure(EquationRendererError.kaTeX(error.localizedDescription)))
+                }
+            }
+        }
+        if let message = reply.value["error"] as? String { throw EquationRendererError.kaTeX(message) }
+        func number(_ key: String) -> CGFloat { CGFloat((reply.value[key] as? NSNumber)?.doubleValue ?? 0) }
+        let crop = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height")).integral
+        guard crop.width > 4, crop.height > 4 else { throw EquationRendererError.kaTeX("the equation is empty") }
+        guard CGRect(origin: .zero, size: Self.canvas).contains(crop) else {
+            throw EquationRendererError.kaTeX("the equation is too large")
         }
 
-        // Measure the typeset result, then snapshot only that box.
-        let rectValue = try await evaluate(view, script:
-            "JSON.stringify((function(){var r=document.getElementById('m').getBoundingClientRect();" +
-            "return {x:r.x,y:r.y,width:r.width,height:r.height};})())")
-        var crop = CGRect(x: 0, y: 0, width: 1400, height: 520)
-        if let string = rectValue as? String, let data = string.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let w = obj["width"] as? NSNumber, let h = obj["height"] as? NSNumber,
-           let x = obj["x"] as? NSNumber, let y = obj["y"] as? NSNumber, w.doubleValue > 4, h.doubleValue > 4 {
-            crop = CGRect(x: CGFloat(x.doubleValue), y: CGFloat(y.doubleValue),
-                          width: min(1400, CGFloat(w.doubleValue) + 8), height: min(520, CGFloat(h.doubleValue) + 8))
-        }
-
-        let uiImage: UIImage = try await stage { resume in
-            view.takeSnapshot(with: nil) { image, error in
-                if let error {
-                    resume(.failure(EquationRendererError.snapshotFailed(error.localizedDescription)))
-                } else if let image {
-                    resume(.success(image))
+        let snapshot = WKSnapshotConfiguration()
+        snapshot.rect = crop
+        snapshot.afterScreenUpdates = true
+        let picture: Handoff<UIImage> = try await stage { box in
+            view.takeSnapshot(with: snapshot) { image, error in
+                if let image {
+                    box.resume(with: .success(Handoff(value: image)))
                 } else {
-                    resume(.failure(EquationRendererError.snapshotFailed("no image")))
+                    box.resume(with: .failure(EquationRendererError.snapshotFailed(error?.localizedDescription ?? "no image")))
                 }
             }
         }
 
-        let trimmedFormat = UIGraphicsImageRendererFormat()
-        trimmedFormat.scale = 1
-        trimmedFormat.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: crop.size, format: trimmedFormat)
-        let trimmed = renderer.image { _ in
-            uiImage.draw(at: CGPoint(x: -crop.minX, y: -crop.minY))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = EquationTile.scale
+        format.opaque = false
+        format.preferredRange = .standard
+        let tile = UIGraphicsImageRenderer(size: crop.size, format: format).image { _ in
+            picture.value.draw(in: CGRect(origin: .zero, size: crop.size))
         }
-        guard let cg = trimmed.cgImage else {
-            throw EquationRendererError.snapshotFailed("trimmed image has no CGImage")
-        }
-        return cg
+        guard let image = tile.cgImage else { throw EquationRendererError.snapshotFailed("the tile has no image") }
+        return image
     }
 
-    private func load(into view: WKWebView) async throws {
-        // Like `stage`, but the delegate callback lives on the main actor, so the completion
-        // is installed here rather than inside the sendable start closure.
-        let box = StageBox<Void>()
-        let limit = timeout
-        let deadline = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
-            box.resume(with: .failure(EquationRendererError.timedOut))
-        }
-        defer { deadline.cancel() }
-        loadCompletion = { result in box.resume(with: result) }
-        defer { loadCompletion = nil }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            box.set(continuation)
-            view.loadHTMLString(Self.template, baseURL: bundleDirectory)
-        }
+    /// `UIApplication.shared` does not exist in a test process without an app, so it is looked up safely.
+    private static var window: UIWindow? {
+        let selector = NSSelectorFromString("sharedApplication")
+        guard UIApplication.responds(to: selector),
+              let application = UIApplication.perform(selector)?.takeUnretainedValue() as? UIApplication else { return nil }
+        let windows = application.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return windows.first(where: \.isKeyWindow) ?? windows.first
     }
 
-    // MARK: WKNavigationDelegate — only the bundled KaTeX files may load; everything else is denied.
+    // MARK: WKNavigationDelegate
+
+    private func finishLoading(_ result: Result<Void, Error>) {
+        didLoad = true
+        loadBox?.resume(with: result)
+        loadBox = nil
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loadCompletion?(.success(()))
-        loadCompletion = nil
+        finishLoading(.success(()))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loadCompletion?(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
-        loadCompletion = nil
+        finishLoading(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loadCompletion?(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
-        loadCompletion = nil
+        finishLoading(.failure(EquationRendererError.loadFailed(error.localizedDescription)))
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishLoading(.failure(EquationRendererError.loadFailed("the web process ended")))
+    }
+
+    /// Only the first load of the built-in page is allowed.
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
-        guard let url = navigationAction.request.url else {
-            decisionHandler(.cancel)
-            return
-        }
-        if url.absoluteString.hasPrefix("about:") {
-            decisionHandler(.allow)
-            return
-        }
-        let bundlePath = bundleDirectory.standardizedFileURL.path
-        let targetPath = url.standardizedFileURL.path
-        if url.isFileURL && (targetPath == bundlePath || targetPath.hasPrefix(bundlePath + "/")) {
-            decisionHandler(.allow)
-        } else {
-            decisionHandler(.cancel)
-        }
+        let isBuiltIn = navigationAction.request.url?.scheme == "about"
+        decisionHandler(isBuiltIn && !didLoad ? .allow : .cancel)
     }
 }

@@ -45,6 +45,10 @@ final class MediaPipelineTests: XCTestCase {
         let videoTrackCount = try await asset.loadTracks(withMediaType: .video).count
         let audioTrackCount = try await asset.loadTracks(withMediaType: .audio).count
         XCTAssertGreaterThan(duration, 5)
+        XCTAssertEqual(duration, result.videoDuration, accuracy: 0.3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mediaDir.appendingPathComponent("audio").path),
+                       "narration files are only needed until the video is done")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mediaDir.appendingPathComponent("video.tmp.mp4").path))
         XCTAssertEqual(videoTrackCount, 1)
         XCTAssertEqual(audioTrackCount, 1)
 
@@ -57,10 +61,15 @@ final class MediaPipelineTests: XCTestCase {
             let image = try XCTUnwrap(UIImage(data: data), still.id)
             XCTAssertEqual(image.size.width, 1920)
             XCTAssertEqual(image.size.height, 1080)
-            add(XCTAttachment(image: image))
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "still-\(still.id)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
         XCTAssertFalse(result.stills.contains { $0.altText.isEmpty })
         if let videoAttachment = try? XCTAttachment(contentsOfFile: videoURL) {
+            videoAttachment.name = "lesson-video"
+            videoAttachment.lifetime = .keepAlways
             add(videoAttachment)
         }
 
@@ -82,13 +91,19 @@ final class MediaPipelineTests: XCTestCase {
 
         let stream = await pipeline.produce(session: session)
         let drainTask = Task { await self.drain(stream) }
-        // Let the first scene narrate and render, then cancel mid-job.
-        try await Task.sleep(nanoseconds: 12_000_000_000)
-        await pipeline.cancel(session: session)
-        _ = await drainTask.value
-
+        // Cancel as soon as the first scene is in the video.
         let mediaDir = try await store.mediaDirectory(session)
-        let manifest = try XCTUnwrap(MediaPipeline.loadManifest(from: mediaDir.appendingPathComponent("manifest.json")))
+        let manifestURL = mediaDir.appendingPathComponent("manifest.json")
+        for _ in 0..<600 {
+            if MediaPipeline.loadManifest(from: manifestURL)?.scenes.contains(where: { $0.status == "rendered" }) == true { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        await pipeline.cancel(session: session)
+        let stoppedStages = await drainTask.value
+        XCTAssertEqual(stoppedStages.last, .paused)
+
+        let manifest = try XCTUnwrap(MediaPipeline.loadManifest(from: manifestURL))
+        XCTAssertFalse(manifest.finished)
         XCTAssertGreaterThanOrEqual(manifest.scenes.filter { $0.status == "rendered" }.count, 1,
                                     "finished scenes must survive a cancel: \(manifest)")
 
@@ -97,8 +112,47 @@ final class MediaPipelineTests: XCTestCase {
         let result = try XCTUnwrap(finishedResult(from: resumedStages), "stages: \(resumedStages)")
         XCTAssertEqual(result.stills.count, 7)
         // Scene s1 was narrated before the cancel; it must not be synthesised again.
-        XCTAssertEqual(narrator.count(for: "s1_0"), 1)
-        XCTAssertEqual(narrator.count(for: "s1_1"), 1)
+        XCTAssertEqual(narrator.count(for: "1-s1_0"), 1)
+        XCTAssertEqual(narrator.count(for: "1-s1_1"), 1)
+    }
+
+    /// Stopping one lecture's video must not stop another's, and a waiting job starts by itself.
+    func testSecondSessionWaitsAndCancelOnlyStopsItsOwnJob() async throws {
+        let first = UUID(), second = UUID(), third = UUID()
+        let store = FakeSessionStore()
+        for id in [first, second, third] {
+            store.seed(makeMeta(id: id), transcript: MediaTestData.segments, notes: MediaTestData.notes)
+        }
+        var short = MediaTestData.plan
+        short.scenes = Array(short.scenes.prefix(4))
+        let json = String(decoding: try JSONEncoder().encode(short), as: UTF8.self)
+        let pipeline = MediaPipeline(store: store, llm: FakeLLM(replies: [json]), narrator: SilentNarrator(),
+                                     equations: FakeEquationRenderer(), config: .testing)
+        let firstStream = await pipeline.produce(session: first)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let secondStream = await pipeline.produce(session: second)
+        let thirdStream = await pipeline.produce(session: third)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await pipeline.cancel(session: second)
+
+        let secondStages = await drain(secondStream)
+        XCTAssertEqual(secondStages, [.paused])
+        let firstStages = await drain(firstStream)
+        XCTAssertEqual(finishedResult(from: firstStages)?.stills.count, 4, "stages: \(firstStages)")
+        let thirdStages = await drain(thirdStream)
+        XCTAssertEqual(finishedResult(from: thirdStages)?.stills.count, 4, "stages: \(thirdStages)")
+    }
+
+    func testRecallAnswerComesAfterThinkingTime() {
+        var scene = MediaTestData.plan.scenes[6]
+        let single = MediaPipeline.timing(for: scene, durations: [3])
+        XCTAssertEqual(SceneRenderer.revealProgress(element: "answer", in: scene, timing: single, time: 5), 0)
+        XCTAssertEqual(SceneRenderer.revealProgress(element: "answer", in: scene, timing: single, time: single.duration), 1)
+
+        scene.narration = ["How many?", "Twelve."]
+        let spoken = MediaPipeline.timing(for: scene, durations: [2, 1])
+        XCTAssertGreaterThanOrEqual(spoken.sentenceStarts[1], 4.5)
+        XCTAssertEqual(SceneRenderer.revealProgress(element: "answer", in: scene, timing: spoken, time: 4), 0)
     }
 
     func testBackgroundTaskIdentifier() {
