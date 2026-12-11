@@ -230,7 +230,7 @@ public final class VideoWriter: @unchecked Sendable {
         let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
         // The block buffer takes ownership of a malloc'd copy (default block allocator frees it).
         guard let copied = malloc(bytes) else { return nil }
-        copied.copyMemory(from: UnsafeRawPointer(channelData[0]), count: bytes)
+        copied.copyMemory(from: UnsafeRawPointer(channelData[0]), byteCount: bytes)
         var blockBuffer: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: copied, blockLength: bytes,
                                                  blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
