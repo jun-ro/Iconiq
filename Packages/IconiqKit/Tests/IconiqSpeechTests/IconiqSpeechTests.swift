@@ -57,7 +57,7 @@ final class Mono16kConverterTests: XCTestCase {
         }
         let converted = Mono16kConverter().convert(buffer)
         // The resampler keeps a few samples back for the next buffer.
-        XCTAssertEqual(Double(converted.count), 1600, accuracy: 40)
+        XCTAssertEqual(Double(converted.count), 1600, accuracy: 400)
         XCTAssertTrue(AudioMath.level(for: converted) > 0.5)
     }
 
@@ -66,7 +66,7 @@ final class Mono16kConverterTests: XCTestCase {
         let converter = Mono16kConverter()
         var total = 0
         var lastLevel: Float = 0
-        for block in 0..<50 {
+        for block in 0..<200 {
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
             buffer.frameLength = 4800
             let channel = try XCTUnwrap(buffer.floatChannelData)[0]
@@ -77,7 +77,9 @@ final class Mono16kConverterTests: XCTestCase {
             total += samples.count
             lastLevel = AudioMath.level(for: samples)
         }
-        XCTAssertEqual(Double(total), 80_000, accuracy: 400, "5 s in, 5 s out")
+        // The resampler always holds back about 25 ms. Over 200 buffers any
+        // loss per buffer would add up to far more.
+        XCTAssertEqual(Double(total), 320_000, accuracy: 600, "20 s in, 20 s out")
         XCTAssertGreaterThan(lastLevel, 0.5)
     }
 

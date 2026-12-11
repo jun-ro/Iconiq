@@ -126,9 +126,10 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             try configureSession()
             try startEngine()
         } catch {
-            // Still paused, so the user can press resume again.
+            // A call may still hold the microphone. Treat it as an
+            // interruption, so recording starts again when it can.
             lock.lock()
-            userPaused = true
+            interrupted = true
             lock.unlock()
             throw SpeechErrorMapping.map(error)
         }
