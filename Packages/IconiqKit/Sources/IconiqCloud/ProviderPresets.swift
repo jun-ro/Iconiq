@@ -112,7 +112,7 @@ public enum ProviderPresets {
     public static let `default` = all[0]
 
     public static func preset(for preset: ProviderSettings.Preset) -> ProviderPreset {
-        all.first { $0.preset == preset } ?? default
+        all.first { $0.preset == preset } ?? `default`
     }
 
     public static var defaultSettings: ProviderSettings {
