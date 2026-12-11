@@ -42,6 +42,7 @@ actor SegmentPipeline {
     var bufferedFrameCount: Int { attributor.bufferedFrameCount }
     var pendingSegmentCount: Int { attributor.pendingSegmentCount }
     var pendingWordCount: Int { builder.pendingWordCount }
+    var heardSecondsBySlot: [Int: TimeInterval] { attributor.heardSecondsBySlot }
 
     func appendWords(_ words: [TranscriptWord]) -> PipelineOutput {
         for word in words { lastSettledEnd = max(lastSettledEnd, word.end) }
