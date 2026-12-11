@@ -1,3 +1,4 @@
-/// Design tokens, the glowing circle, the ASCII visualizer, all screens, and demo data for previews.
-/// Implementation lands with the interface work; see `docs/ARCHITECTURE.md`.
+/// Design tokens, the glowing circle, the ASCII visualizer, the liquid controls, all screens,
+/// and demo data for previews and screenshots. Public entry points: `IconiqRootView(app:)` and
+/// `DemoApp(screen:)`; see `docs/ARCHITECTURE.md` (Interface) and `docs/design/mockup.html`.
 public enum IconiqUI {}

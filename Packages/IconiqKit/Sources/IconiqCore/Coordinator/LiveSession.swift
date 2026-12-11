@@ -405,8 +405,10 @@ public final class LiveSession: LiveSessionControlling {
                 guard let self, !self.isDiscarded, !self.isFinishing else { return }
                 if self.status == .paused || self.status == .interrupted { self.status = .recording }
             } catch {
-                guard let self, !self.isDiscarded else { return }
-                self.status = .failed(String(describing: error))
+                // Usually a call still holds the microphone. The session is
+                // fine and can try again, so this is not a failure.
+                guard let self, !self.isDiscarded, !self.isFinishing else { return }
+                self.status = .interrupted
             }
         }
     }

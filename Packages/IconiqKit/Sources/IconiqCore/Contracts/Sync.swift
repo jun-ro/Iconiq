@@ -68,4 +68,12 @@ public protocol SyncManaging: Sendable {
     /// Emits the current status first, then every change.
     func statuses() async -> AsyncStream<SyncStatus>
     func isSynced(_ session: UUID) async -> Bool
+    /// The user's own iOS OAuth client ID for Google Drive. Empty when not set.
+    func googleClientID() async -> String
+    func setGoogleClientID(_ clientID: String) async
+}
+
+public extension SyncManaging {
+    func googleClientID() async -> String { "" }
+    func setGoogleClientID(_ clientID: String) async {}
 }

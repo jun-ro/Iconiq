@@ -37,7 +37,8 @@ public final class AppController: AppControlling {
     @ObservationIgnored private var isStarting = false
     let deps: AppDependencies
     let finisher: SessionFinisher
-    private var detailCache: [UUID: SessionDetail] = [:]
+    /// Not observed: views fill it while they draw.
+    @ObservationIgnored private var detailCache: [UUID: SessionDetail] = [:]
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
 
     public init(deps: AppDependencies, finisher: SessionFinisher? = nil) {
