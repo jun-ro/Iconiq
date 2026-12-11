@@ -114,7 +114,7 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     /// Runs one WebKit stage with a deadline. If the stage never calls back (hung web process,
     /// no window server in a logic-test host), the deadline resumes the stage as timed out and
     /// the caller moves on; late callbacks are dropped by the box.
-    private func stage<T>(_ start: @escaping @Sendable (@Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
+    private func stage<T>(_ start: @escaping @Sendable (@escaping @Sendable (Result<T, Error>) -> Void) -> Void) async throws -> T {
         let box = StageBox<T>()
         let limit = timeout
         let deadline = Task {
