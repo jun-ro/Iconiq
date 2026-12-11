@@ -210,11 +210,21 @@ private final class EquationWebViewHost: NSObject, WKNavigationDelegate {
     }
 
     private func load(into view: WKWebView) async throws {
-        try await stage { resume in
-            self.loadCompletion = resume
-            view.loadHTMLString(Self.template, baseURL: self.bundleDirectory)
+        // Like `stage`, but the delegate callback lives on the main actor, so the completion
+        // is installed here rather than inside the sendable start closure.
+        let box = StageBox<Void>()
+        let limit = timeout
+        let deadline = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, limit) * 1_000_000_000))
+            box.resume(with: .failure(EquationRendererError.timedOut))
         }
-        loadCompletion = nil
+        defer { deadline.cancel() }
+        loadCompletion = { result in box.resume(with: result) }
+        defer { loadCompletion = nil }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            box.set(continuation)
+            view.loadHTMLString(Self.template, baseURL: bundleDirectory)
+        }
     }
 
     // MARK: WKNavigationDelegate — only the bundled KaTeX files may load; everything else is denied.
