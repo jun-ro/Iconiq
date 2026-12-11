@@ -51,8 +51,9 @@ public struct SpeakerAttributionConfig: Sendable, Equatable {
 public struct SpeakerAttributor: Sendable {
     public var config: SpeakerAttributionConfig
 
-    private var rows: [Int: [Float]] = [:]
-    private var heard: [Int: TimeInterval] = [:]
+    private var frames: FrameRing
+    /// Frames heard per slot.
+    private var heardFrames: [Int]
     private var pendingSegments: [Int: TranscriptSegment] = [:]
     private var latestFrameIndex: Int?
     /// Frames with index < frameCutoff have been pruned.
@@ -61,17 +62,25 @@ public struct SpeakerAttributor: Sendable {
 
     public init(config: SpeakerAttributionConfig = .default) {
         self.config = config
+        self.frames = FrameRing(capacity: max(1, config.maxBufferedFrames), maxSlots: max(1, config.maxSlots))
+        self.heardFrames = Array(repeating: 0, count: max(1, config.maxSlots))
     }
 
     // MARK: - State queries
 
-    public var bufferedFrameCount: Int { rows.count }
+    public var bufferedFrameCount: Int { frames.count(from: frameCutoff) }
     public var pendingSegmentCount: Int { pendingSegments.count }
 
     /// Cumulative heard time per slot, over the whole session so far.
-    public var heardSecondsBySlot: [Int: TimeInterval] { heard }
+    public var heardSecondsBySlot: [Int: TimeInterval] {
+        var result: [Int: TimeInterval] = [:]
+        for slot in heardFrames.indices where heardFrames[slot] > 0 { result[slot] = heardSeconds(forSlot: slot) }
+        return result
+    }
 
-    public func heardSeconds(forSlot slot: Int) -> TimeInterval { heard[slot] ?? 0 }
+    public func heardSeconds(forSlot slot: Int) -> TimeInterval {
+        heardFrames.indices.contains(slot) ? Double(heardFrames[slot]) * SpeakerFrames.frameDuration : 0
+    }
 
     /// Slot with the highest probability in the most recent frame, when it
     /// is at or above the threshold. Ties go to the lowest slot.
@@ -83,8 +92,17 @@ public struct SpeakerAttributor: Sendable {
     /// Slot active in the frame containing session time `time`, if any.
     public func activeSlot(at time: TimeInterval) -> Int? {
         let index = max(0, Int(floor(time / SpeakerFrames.frameDuration)))
-        guard let row = rows[index], let best = Self.argmax(row) else { return nil }
-        return row[best] >= config.threshold ? best : nil
+        guard index >= frameCutoff else { return nil }
+        var best: Int?
+        var bestValue = config.threshold
+        for slot in 0..<frames.slotCount(at: index) {
+            let value = frames.value(at: index, slot: slot)
+            if value > bestValue || (best == nil && value == bestValue) {
+                best = slot
+                bestValue = value
+            }
+        }
+        return best
     }
 
     // MARK: - Frames in
@@ -92,22 +110,17 @@ public struct SpeakerAttributor: Sendable {
     /// Buffers frames (any arrival order) and relabels remembered pending
     /// segments. Returns the segments that changed, sorted by id.
     @discardableResult
-    public mutating func addFrames(_ frames: SpeakerFrames) -> [TranscriptSegment] {
-        let usableSlots = min(frames.slotCount, config.maxSlots)
-        guard frames.slotCount > 0, usableSlots > 0, frames.frameCount > 0 else { return [] }
+    public mutating func addFrames(_ batch: SpeakerFrames) -> [TranscriptSegment] {
+        let frameCount = batch.frameCount
+        guard frameCount > 0 else { return [] }
 
-        for offset in 0..<frames.frameCount {
-            let index = frames.firstFrame + offset
-            guard index >= 0 else { continue }
-            var row: [Float] = []
-            row.reserveCapacity(usableSlots)
-            for slot in 0..<usableSlots {
-                row.append(Self.sanitized(frames.probabilities[offset * frames.slotCount + slot]))
-            }
-            insertRow(row, at: index)
+        // Frames before the cutoff can no longer label anything.
+        let newest = batch.firstFrame + frameCount - 1
+        for index in stride(from: max(batch.firstFrame, frameCutoff), through: newest, by: 1) {
+            insert(batch, offset: index - batch.firstFrame, at: index)
         }
-        if let highest = rows.keys.max() {
-            latestFrameIndex = max(latestFrameIndex ?? highest, highest)
+        if newest >= 0 {
+            latestFrameIndex = max(latestFrameIndex ?? newest, newest)
         }
         if let latestFrameIndex {
             latestKnownTime = max(latestKnownTime, Double(latestFrameIndex + 1) * SpeakerFrames.frameDuration)
@@ -128,9 +141,9 @@ public struct SpeakerAttributor: Sendable {
     }
 
     @discardableResult
-    public mutating func addFrames(_ frames: [SpeakerFrames]) -> [TranscriptSegment] {
+    public mutating func addFrames(_ batches: [SpeakerFrames]) -> [TranscriptSegment] {
         var changed: [Int: TranscriptSegment] = [:]
-        for batch in frames {
+        for batch in batches {
             for segment in addFrames(batch) { changed[segment.id] = segment }
         }
         return changed.values.sorted { $0.id < $1.id }
@@ -221,12 +234,11 @@ public struct SpeakerAttributor: Sendable {
         var sums: [Float] = []
         var present = 0
         for index in lower...upper {
-            guard let row = rows[index] else { continue }
+            let slots = frames.slotCount(at: index)
+            guard slots > 0 else { continue }
             present += 1
-            if sums.count < row.count {
-                sums.append(contentsOf: repeatElement(0, count: row.count - sums.count))
-            }
-            for slot in row.indices { sums[slot] += row[slot] }
+            while sums.count < slots { sums.append(0) }
+            for slot in 0..<slots { sums[slot] += frames.value(at: index, slot: slot) }
         }
         guard present > 0 else { return finalized ? .unknown : .pending }
 
@@ -278,50 +290,69 @@ public struct SpeakerAttributor: Sendable {
 
     // MARK: - Frame bookkeeping
 
-    private mutating func insertRow(_ row: [Float], at index: Int) {
-        if let old = rows[index] {
-            addHeard(row: old, delta: -1)
+    private mutating func insert(_ batch: SpeakerFrames, offset: Int, at index: Int) {
+        // A frame delivered twice corrects the heard time instead of adding to it.
+        for slot in 0..<frames.slotCount(at: index) where frames.value(at: index, slot: slot) >= config.threshold {
+            heardFrames[slot] -= 1
         }
-        rows[index] = row
-        addHeard(row: row, delta: 1)
-    }
-
-    private mutating func addHeard(row: [Float], delta: Int) {
-        let step = SpeakerFrames.frameDuration * Double(delta)
-        for slot in row.indices where row[slot] >= config.threshold {
-            let value = (heard[slot] ?? 0) + step
-            if abs(value) < 1e-9 {
-                heard[slot] = nil
-            } else {
-                heard[slot] = value
-            }
+        let slots = min(batch.slotCount, frames.maxSlots)
+        frames.begin(index, slotCount: slots)
+        let first = offset * batch.slotCount
+        for slot in 0..<slots {
+            let value = Self.sanitized(batch.probabilities[first + slot])
+            frames.set(value, at: index, slot: slot)
+            if value >= config.threshold { heardFrames[slot] += 1 }
         }
     }
 
     private mutating func pruneFrames() {
         guard let latest = latestFrameIndex else { return }
-        let newCutoff = max(frameCutoff, latest - config.maxBufferedFrames + 1)
-        guard newCutoff > frameCutoff else { return }
-        if newCutoff - frameCutoff > config.maxBufferedFrames * 2 {
-            // Huge jump (sparse gap): filter once instead of stepping index by index.
-            rows = rows.filter { $0.key >= newCutoff }
-        } else {
-            for index in frameCutoff..<newCutoff {
-                rows[index] = nil
-            }
-        }
-        frameCutoff = newCutoff
-    }
-
-    private static func argmax(_ row: [Float]) -> Int? {
-        guard !row.isEmpty else { return nil }
-        var best = 0
-        for index in row.indices where row[index] > row[best] { best = index }
-        return best
+        frameCutoff = max(frameCutoff, latest - frames.capacity + 1)
     }
 
     private static func sanitized(_ value: Float) -> Float {
         guard value.isFinite else { return 0 }
         return min(1, max(0, value))
+    }
+}
+
+/// Fixed memory for the newest frames. A frame lives at `index % capacity` until a newer one takes its place.
+private struct FrameRing: Sendable {
+    let capacity: Int
+    let maxSlots: Int
+    private var indices: [Int]
+    private var slotCounts: [Int]
+    private var values: [Float]
+
+    init(capacity: Int, maxSlots: Int) {
+        self.capacity = capacity
+        self.maxSlots = maxSlots
+        indices = Array(repeating: -1, count: capacity)
+        slotCounts = Array(repeating: 0, count: capacity)
+        values = Array(repeating: 0, count: capacity * maxSlots)
+    }
+
+    /// 0 when the frame is not stored.
+    func slotCount(at index: Int) -> Int {
+        guard index >= 0 else { return 0 }
+        let position = index % capacity
+        return indices[position] == index ? slotCounts[position] : 0
+    }
+
+    func value(at index: Int, slot: Int) -> Float {
+        values[(index % capacity) * maxSlots + slot]
+    }
+
+    mutating func begin(_ index: Int, slotCount: Int) {
+        indices[index % capacity] = index
+        slotCounts[index % capacity] = slotCount
+    }
+
+    mutating func set(_ value: Float, at index: Int, slot: Int) {
+        values[(index % capacity) * maxSlots + slot] = value
+    }
+
+    func count(from first: Int) -> Int {
+        indices.reduce(0) { $1 >= first ? $0 + 1 : $0 }
     }
 }

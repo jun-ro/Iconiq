@@ -215,4 +215,23 @@ final class SpeakerAttributorTests: XCTestCase {
         let labelled = attributor.label([segment(0, "x", 0.5, 0.5)])
         XCTAssertEqual(labelled.first?.words.first?.speaker, .slot(0))
     }
+
+    func testFramesOlderThanTheWindowAreIgnored() {
+        var attributor = SpeakerAttributor(config: SpeakerAttributionConfig(maxBufferedFrames: 100))
+        attributor.addFrames(SpeakerFrames(firstFrame: 0, slotCount: 1, probabilities: Array(repeating: 0.9, count: 500)))
+        XCTAssertEqual(attributor.bufferedFrameCount, 100)
+        attributor.addFrames(SpeakerFrames(firstFrame: 10, slotCount: 1, probabilities: Array(repeating: 0.9, count: 50)))
+        XCTAssertEqual(attributor.bufferedFrameCount, 100)
+        XCTAssertEqual(attributor.activeSlot, 0)
+        XCTAssertNil(attributor.activeSlot(at: 0.2))
+    }
+
+    func testJumpFarAheadForgetsOldFrames() {
+        var attributor = SpeakerAttributor(config: SpeakerAttributionConfig(maxBufferedFrames: 100))
+        attributor.addFrames(SpeakerFrames(firstFrame: 0, slotCount: 1, probabilities: Array(repeating: 0.9, count: 50)))
+        attributor.addFrames(SpeakerFrames(firstFrame: 10_000, slotCount: 1, probabilities: Array(repeating: 0.1, count: 10)))
+        XCTAssertEqual(attributor.bufferedFrameCount, 10)
+        XCTAssertNil(attributor.activeSlot)
+        XCTAssertEqual(attributor.heardSeconds(forSlot: 0), 0.5, accuracy: 0.001)
+    }
 }
