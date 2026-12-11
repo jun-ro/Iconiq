@@ -251,7 +251,7 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
         let delegate = DownloadDelegate(partial: partial, onBytes: onBytes)
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let task = session.downloadTask(with: url, delegate: delegate, delegateQueue: queue)
+        let task = session.downloadTask(with: URLRequest(url: url), delegate: delegate, delegateQueue: queue)
         try await withTaskCancellationHandler {
             task.resume()
             try await delegate.wait()

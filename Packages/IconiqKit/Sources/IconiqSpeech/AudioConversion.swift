@@ -47,7 +47,7 @@ public struct SampleClock: Equatable, Sendable {
 /// continuous across buffers; create a new one when the input format changes.
 public final class Mono16kConverter: @unchecked Sendable {
     public static var outputFormat: AVAudioFormat? {
-        AVAudioFormat(commonFormat: .float32, sampleRate: 16_000, channels: 1, interleaved: false)
+        AVAudioFormat(commonFormat: .PCMFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
     }
 
     private var converter: AVAudioConverter?

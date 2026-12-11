@@ -253,7 +253,7 @@ public actor AppleSpeechEngine: SpeechEngine {
     private func timedRuns(from result: SpeechTranscriber.Result) -> [(text: String, start: TimeInterval, end: TimeInterval)] {
         var runs: [(text: String, start: TimeInterval, end: TimeInterval)] = []
         for run in result.text.runs {
-            let text = String(run.text)
+            let text = String(result.text[run.range])
             if let range = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] {
                 runs.append((text: text, start: range.start.seconds, end: range.end.seconds))
             }

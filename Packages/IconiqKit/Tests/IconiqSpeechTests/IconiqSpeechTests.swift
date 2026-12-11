@@ -44,7 +44,7 @@ final class SampleClockTests: XCTestCase {
 
 final class Mono16kConverterTests: XCTestCase {
     func testStereo48kSineBecomes16kMono() throws {
-        let inputFormat = try XCTUnwrap(AVAudioFormat(commonFormat: .float32, sampleRate: 48_000, channels: 2, interleaved: false))
+        let inputFormat = try XCTUnwrap(AVAudioFormat(commonFormat: .PCMFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false))
         let frames = 4800 // 100 ms
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(frames)))
         buffer.frameLength = AVAudioFrameCount(frames)
@@ -61,7 +61,7 @@ final class Mono16kConverterTests: XCTestCase {
     }
 
     func testEmptyBuffer() throws {
-        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .float32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .PCMFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16))
         XCTAssertTrue(Mono16kConverter().convert(buffer).isEmpty)
     }

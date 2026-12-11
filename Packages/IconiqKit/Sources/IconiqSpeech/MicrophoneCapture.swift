@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 import IconiqCore
@@ -293,18 +294,23 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
         copy.frameLength = buffer.frameLength
-        let sourcePointers = UnsafeMutableAudioBufferListPointer(buffer.audioBufferList)
-        let destPointers = UnsafeMutableAudioBufferListPointer(copy.audioBufferList)
-        for (index, source) in sourcePointers.enumerated() {
-            guard index < destPointers.count else { break }
-            let destination = destPointers[index]
-            guard let srcData = source.mData, let dstData = destination.mData else { continue }
-            let bytes = min(source.mDataByteSize, destination.mDataByteSize)
-            if bytes > 0 {
-                memcpy(dstData, srcData, Int(bytes))
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        if let source = buffer.floatChannelData, let destination = copy.floatChannelData {
+            for channel in 0..<channels {
+                memcpy(destination[channel], source[channel], frames * MemoryLayout<Float>.size)
             }
+            return copy
         }
-        return copy
+        if let source = buffer.int16ChannelData, let destination = copy.int16ChannelData {
+            for channel in 0..<channels {
+                memcpy(destination[channel], source[channel], frames * MemoryLayout<Int16>.size)
+            }
+            return copy
+        }
+        // Other hardware formats are dropped rather than risking a slow
+        // generic path on the realtime thread.
+        return nil
     }
 
     // MARK: - Safety audio (see SafetyAudioWriter below)
@@ -495,29 +501,29 @@ final class SafetyAudioWriter: @unchecked Sendable {
             let directory = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let settings: [String: Any] = [
-                AVAudioFormatIDKey: kAudioFormatLinearPCM,
-                AVAudioSampleRateKey: 16_000,
-                AVAudioNumberOfChannelsKey: 1,
-                AVAudioLinearPCMBitDepthKey: 16,
-                AVAudioLinearPCMIsFloatKey: false,
-                AVAudioLinearPCMIsBigEndianKey: false,
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
             ]
-            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .int16, interleaved: false)
+            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .PCMFormatInt16, interleaved: false)
         } else {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             let segmentURL = url.appendingPathComponent(Self.segmentName(index: segmentIndex))
             let settings: [String: Any] = [
-                AVAudioFormatIDKey: kAudioFormatMPEG4AAC,
-                AVAudioSampleRateKey: 16_000,
-                AVAudioNumberOfChannelsKey: 1,
-                AVAudioEncoderBitRatePerChannelKey: 32_000,
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRatePerChannelKey: 32_000,
             ]
-            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .float32, interleaved: false)
+            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .PCMFormatFloat32, interleaved: false)
         }
     }
 
     private func makeBuffer(samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        if format.commonFormat == .int16 {
+        if format.commonFormat == .PCMFormatInt16 {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))) else { return nil }
             buffer.frameLength = AVAudioFrameCount(samples.count)
             guard let channel = buffer.int16ChannelData else { return nil }

@@ -227,7 +227,7 @@ enum FluidModelSelfTest {
 public final class NemotronInstaller: ModelInstalling, @unchecked Sendable {
     private let base: FluidAudioModelInstaller
 
-    public init(modelsBaseDirectory: URL = ModelsDirectory.default) {
+    public convenience init(modelsBaseDirectory: URL = ModelsDirectory.default) {
         self.init(modelsBaseDirectory: modelsBaseDirectory, downloader: HuggingFaceDownloader())
     }
 
@@ -288,7 +288,7 @@ public final class NemotronInstaller: ModelInstalling, @unchecked Sendable {
 public final class SpeakerFocusInstaller: ModelInstalling, @unchecked Sendable {
     private let base: FluidAudioModelInstaller
 
-    public init(modelsBaseDirectory: URL = ModelsDirectory.default) {
+    public convenience init(modelsBaseDirectory: URL = ModelsDirectory.default) {
         self.init(modelsBaseDirectory: modelsBaseDirectory, downloader: HuggingFaceDownloader())
     }
 
@@ -352,7 +352,7 @@ public final class SpeakerFocusInstaller: ModelInstalling, @unchecked Sendable {
 public final class VoiceMatchInstaller: ModelInstalling, @unchecked Sendable {
     private let base: FluidAudioModelInstaller
 
-    public init(modelsBaseDirectory: URL = ModelsDirectory.default) {
+    public convenience init(modelsBaseDirectory: URL = ModelsDirectory.default) {
         self.init(modelsBaseDirectory: modelsBaseDirectory, downloader: HuggingFaceDownloader())
     }
 
@@ -440,8 +440,11 @@ public final class AppleSpeechInstaller: ModelInstalling, @unchecked Sendable {
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechError.languageUnsupported
         }
-        if !allowCellular && await Self.currentPathIsExpensive() {
-            throw SpeechError.modelFailed("Cellular downloads are not allowed")
+        if !allowCellular {
+            let expensive = await Self.currentPathIsExpensive()
+            if expensive {
+                throw SpeechError.modelFailed("Cellular downloads are not allowed")
+            }
         }
         if await isInstalled() {
             progress(1)

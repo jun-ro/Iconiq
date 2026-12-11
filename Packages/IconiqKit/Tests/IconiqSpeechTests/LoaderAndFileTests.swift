@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 import XCTest
@@ -129,15 +130,15 @@ actor ScriptedEngine: SpeechEngine {
 final class FileTranscriberTests: XCTestCase {
     private func makeAudioFile(seconds: Double) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("caf")
-        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .float32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .PCMFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
         let settings: [String: Any] = [
-            AVAudioFormatIDKey: kAudioFormatLinearPCM,
-            AVAudioSampleRateKey: 16_000,
-            AVAudioNumberOfChannelsKey: 1,
-            AVAudioLinearPCMBitDepthKey: 32,
-            AVAudioLinearPCMIsFloatKey: true,
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
         ]
-        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .float32, interleaved: false)
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .PCMFormatFloat32, interleaved: false)
         let frames = AVAudioFrameCount(seconds * 16_000)
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
