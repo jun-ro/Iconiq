@@ -1,0 +1,29 @@
+{
+  "name": "Iconiq",
+  "subtitle": "Iconiq releases",
+  "description": "Unsigned Iconiq builds, re-signed on-device by your sideloading app.",
+  "iconURL": "https://raw.githubusercontent.com/jun-ro/Iconiq/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/jun-ro/Iconiq",
+  "nsfw": false,
+  "apps": [
+    {
+      "name": "Iconiq",
+      "bundleIdentifier": "io.github.junro.iconiq",
+      "developerName": "jun-ro",
+      "subtitle": "Iconiq for iOS",
+      "localizedDescription": "Iconiq for lectures: record, transcribe and take notes. Early and unfinished.",
+      "iconURL": "https://raw.githubusercontent.com/jun-ro/Iconiq/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#060607",
+      "category": "utilities",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "Iconiq uses the microphone to record lectures so it can turn the speech into text and notes.",
+          "NSSpeechRecognitionUsageDescription": "Iconiq uses speech recognition to turn recordings into text."
+        }
+      }
+    }
+  ],
+  "news": []
+}

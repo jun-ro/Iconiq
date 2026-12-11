@@ -1,0 +1,77 @@
+# project.yml - single source of truth for Iconiq.xcodeproj (generated, never hand-edited).
+name: Iconiq
+
+options:
+  minimumXcodeGenVersion: 2.49.0
+  projectFormat: xcode26_3
+  xcodeVersion: "26.6"
+  deploymentTarget:
+    iOS: "17.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_BITCODE: "NO"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+packages:
+  IconiqKit:
+    path: Packages/IconiqKit
+
+targets:
+  Iconiq:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        type: syncedFolder
+    dependencies:
+      - package: IconiqKit
+        product: IconiqCore
+      - package: IconiqKit
+        product: IconiqSpeech
+      - package: IconiqKit
+        product: IconiqCleanup
+      - package: IconiqKit
+        product: IconiqCloud
+      - package: IconiqKit
+        product: IconiqSync
+      - package: IconiqKit
+        product: IconiqMedia
+      - package: IconiqKit
+        product: IconiqUI
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Iconiq
+        NSMicrophoneUsageDescription: "Iconiq uses the microphone to record lectures so it can turn the speech into text and notes."
+        NSSpeechRecognitionUsageDescription: "Iconiq uses speech recognition to turn recordings into text."
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: [io.github.junro.iconiq.media]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.junro.iconiq
+        PRODUCT_NAME: Iconiq
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+
+schemes:
+  Iconiq:
+    build:
+      targets:
+        Iconiq: all
+    run:
+      config: Debug
+    archive:
+      config: Release
