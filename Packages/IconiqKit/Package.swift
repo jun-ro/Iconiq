@@ -49,6 +49,7 @@ let package = Package(
         .target(
             name: "IconiqMedia",
             dependencies: [.target(name: "IconiqCore")],
+            resources: [.copy("KaTeX")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
