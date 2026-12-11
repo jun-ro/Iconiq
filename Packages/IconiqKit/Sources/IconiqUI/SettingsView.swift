@@ -316,10 +316,20 @@ struct SettingsView: View {
         IQRow {
             IQRowText(title: title, message: subtitle)
             Spacer()
-            Toggle(title, isOn: value)
-                .labelsHidden()
-                .tint(IQ.orange)
-                .accessibilityLabel(title)
+            Button { value.wrappedValue.toggle() } label: {
+                ZStack(alignment: value.wrappedValue ? .trailing : .leading) {
+                    Capsule().fill(value.wrappedValue ? IQ.orange : IQ.avatarFill)
+                        .frame(width: 46, height: 28)
+                    Circle()
+                        .fill(value.wrappedValue ? IQ.orangeDark : IQ.muted)
+                        .frame(width: 20, height: 20)
+                        .padding(4)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(value.wrappedValue ? "On" : "Off")
+            .accessibilityAddTraits(value.wrappedValue ? [.isSelected] : [])
         }
     }
 }

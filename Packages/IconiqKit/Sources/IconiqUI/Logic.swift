@@ -99,6 +99,7 @@ struct HoldController {
     }
 
     mutating func update(dt: Double) -> HoldOutcome {
+        if didFinish { return .finished }
         if isHolding {
             holdDuration += dt
             progress = min(1, progress + dt / IQHold.duration)

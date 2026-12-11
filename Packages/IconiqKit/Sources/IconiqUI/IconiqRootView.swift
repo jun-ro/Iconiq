@@ -57,7 +57,7 @@ public struct IconiqRootView: View {
                 SettingsView(app: app, onClose: { route = .recording })
             case .finished(let id):
                 FinishedView(app: app, detail: detail(for: id), stable: stable,
-                             initialTab: (app as? DemoApp)?.screen == .media ? .images : .notes,
+                             initialTab: .notes,
                              onBack: { route = .sessions },
                              onOpenSettings: { route = .settings })
             }

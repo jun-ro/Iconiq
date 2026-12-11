@@ -14,7 +14,7 @@ struct CircleView: View {
             let baseR = min(size.width, size.height) * 0.365
             let radius = baseR * (0.94 + min(max(level, 0), 1) * 0.09)
             // Restrained outer glow (mockup `orb` radial wash).
-            let glowAlpha = reduceTransparency ? 0.05 : 0.14 + level * 0.18
+            let glowAlpha = reduceTransparency ? 0.03 : 0.05 + level * 0.07
             let glow = Gradient(colors: [
                 Color(red: 1, green: hot ? 0.51 : 0.82, blue: hot ? 0.16 : 0.75).opacity(glowAlpha),
                 .clear,
@@ -35,7 +35,7 @@ struct CircleView: View {
                 let y = cy + sin(a * 1.15) * rr * 0.8 + radius * 0.06
                 let z = radius * (0.66 + level * 0.34)
                 let c = palette[i]
-                let alpha = (hot ? 0.32 : 0.20) + level * 0.16
+                let alpha = (hot ? 0.16 : 0.10) + level * 0.07
                 let grad = Gradient(colors: [
                     Color(red: c.0, green: c.1, blue: c.2).opacity(reduceTransparency ? alpha * 0.5 : alpha),
                     .clear,
@@ -46,7 +46,7 @@ struct CircleView: View {
             // Soft rim light at the bottom of the disc (matte, not a highlight streak).
             let rim = Gradient(colors: [
                 .clear,
-                Color(red: 1, green: hot ? 0.59 : 0.84, blue: hot ? 0.25 : 0.72).opacity(hot ? 0.34 : 0.18),
+                Color(red: 1, green: hot ? 0.59 : 0.84, blue: hot ? 0.25 : 0.72).opacity(hot ? 0.16 : 0.09),
             ])
             ctx.fill(Path(ellipseIn: CGRect(x: cx - radius * 1.02, y: cy - radius * 1.02, width: radius * 2.04, height: radius * 2.04)),
                      with: .radialGradient(rim, center: CGPoint(x: cx, y: cy + radius * 0.06), startRadius: radius * 0.62, endRadius: radius * 1.02))

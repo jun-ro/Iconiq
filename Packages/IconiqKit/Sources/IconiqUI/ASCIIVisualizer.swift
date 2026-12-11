@@ -69,7 +69,7 @@ struct CrumbleEdgeView: View {
                         let chars: [Character] = Array("#%@&*+")
                         let text = Text(String(chars[(x * 5 + r) % chars.count]))
                             .font(.system(size: 11, weight: .heavy, design: .monospaced))
-                            .foregroundColor(IQ.chipFill)
+                            .foregroundColor(Color(red: 43 / 255, green: 44 / 255, blue: 49 / 255))
                         ctx.draw(ctx.resolve(text), at: CGPoint(x: CGFloat(x) * cellW, y: CGFloat(r) * cellH + 8))
                     }
                 }

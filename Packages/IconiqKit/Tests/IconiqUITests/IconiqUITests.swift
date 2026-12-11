@@ -42,10 +42,10 @@ final class IconiqUITests: XCTestCase {
     func testHoldReleaseEarlyCancelsAndDecays() {
         var hold = HoldController()
         hold.begin()
-        _ = hold.update(dt: 0.2)
+        _ = hold.update(dt: 0.4) // past the quick-tap window, well short of finishing
         XCTAssertEqual(hold.end(), .cancelled)
         _ = hold.update(dt: 0.1)
-        XCTAssertLessThan(hold.progress, 0.25)
+        XCTAssertLessThan(hold.progress, 0.5)
         _ = hold.update(dt: 0.1)
         XCTAssertEqual(hold.progress, 0, accuracy: 0.001)
     }

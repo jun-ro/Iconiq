@@ -30,7 +30,7 @@ struct LiveTranscriptView: View {
                 .mask(
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.42),
+                        .init(color: .black, location: 0.28),
                         .init(color: .black, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 )
@@ -100,7 +100,7 @@ struct LiveTranscriptView: View {
         }
         if includePartial {
             var run = AttributedString(partialText)
-            run.foregroundColor = IQ.cream.opacity(0.45)
+            run.foregroundColor = IQ.cream.opacity(0.38)
             result.append(run)
         }
         return result

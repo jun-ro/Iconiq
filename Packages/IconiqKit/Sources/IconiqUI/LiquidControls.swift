@@ -54,24 +54,26 @@ struct LiquidControls: View {
             let leftY = cy + 2 * scale + (mode == .live && !frozen ? sin(time * 1.3 - 2) * 3 * scale : 0)
 
             ZStack {
-                // Gooey blobs: blur + alphaThreshold filter chain (mockup SVG goo filter).
-                Canvas { ctx, size in
-                    ctx.addFilter(.blur(radius: 7 * scale))
-                    ctx.addFilter(.alphaThreshold(min: 0.5))
-                    let top = mode == .paused ? IQ.coolTop : IQ.dropTop
-                    let bottom = mode == .paused ? IQ.coolBottom : IQ.dropBottom
-                    let fill = GraphicsContext.Shading.linearGradient(
-                        Gradient(colors: [top, bottom]),
-                        startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height))
-                    let wobble: Double = mode == .paused ? 0.004 : (frozen ? 0.012 : min(0.028 + level * 0.075, 0.1))
-                    let centreR = (43 + (mode == .live ? level * 3 : 0) + hold.progress * 17) * scale
-                    ctx.fill(blobPath(cx: cx, cy: cy, r: centreR, wobble: wobble, t: time, phase: 0, scale: scale), with: fill)
-                    if isLiveLike {
-                        let sideR = 29 * min(1, 0.5 + split * 0.5) * scale
-                        ctx.fill(blobPath(cx: leftX, cy: leftY, r: sideR, wobble: wobble * 1.3, t: time, phase: -2, scale: scale), with: fill)
-                        ctx.fill(blobPath(cx: rightX, cy: sideY, r: sideR, wobble: wobble * 1.3, t: time, phase: 2, scale: scale), with: fill)
+                // Gooey blobs: white metaballs in a filtered Canvas layer used as a mask
+                // over a matte orange/grey gradient (mockup SVG goo filter).
+                LinearGradient(colors: mode == .paused ? [IQ.coolTop, IQ.coolBottom] : [IQ.dropTop, IQ.dropBottom],
+                               startPoint: .top, endPoint: .bottom)
+                    .mask {
+                        Canvas { ctx, size in
+                            ctx.addFilter(.alphaThreshold(min: 0.5))
+                            ctx.addFilter(.blur(radius: 7 * scale))
+                            ctx.drawLayer { layer in
+                                let wobble: Double = mode == .paused ? 0.004 : (frozen ? 0.012 : min(0.028 + level * 0.075, 0.1))
+                                let centreR = (43 + (mode == .live ? level * 3 : 0) + hold.progress * 17) * scale
+                                layer.fill(blobPath(cx: cx, cy: cy, r: centreR, wobble: wobble, t: time, phase: 0, scale: scale), with: .color(.white))
+                                if isLiveLike {
+                                    let sideR = 29 * min(1, 0.5 + split * 0.5) * scale
+                                    layer.fill(blobPath(cx: leftX, cy: leftY, r: sideR, wobble: wobble * 1.3, t: time, phase: -2, scale: scale), with: .color(.white))
+                                    layer.fill(blobPath(cx: rightX, cy: sideY, r: sideR, wobble: wobble * 1.3, t: time, phase: 2, scale: scale), with: .color(.white))
+                                }
+                            }
+                        }
                     }
-                }
 
                 // Icons (unblurred, on top).
                 Canvas { ctx, size in

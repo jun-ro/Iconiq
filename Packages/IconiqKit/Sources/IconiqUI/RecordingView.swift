@@ -249,10 +249,10 @@ struct RecordingView: View {
     // MARK: Pieces
 
     private var circleSize: CGFloat {
-        let base: CGFloat = dynamicTypeSize.isAccessibilitySize ? 196 : 236
-        return min(base, UIScreen.main.bounds.width * 0.62)
+        let base: CGFloat = dynamicTypeSize.isAccessibilitySize ? 200 : 252
+        return min(base, UIScreen.main.bounds.width * 0.64)
     }
-    private var transcriptHeight: CGFloat { dynamicTypeSize.isAccessibilitySize ? 150 : 138 }
+    private var transcriptHeight: CGFloat { dynamicTypeSize.isAccessibilitySize ? 190 : 172 }
     private var stableTime: Double { 8.4 }
 
     @ViewBuilder
