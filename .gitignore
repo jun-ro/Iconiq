@@ -1,0 +1,15 @@
+Iconiq.xcodeproj/
+build/
+build-*/
+.build/
+.swiftpm/
+DerivedData/
+*.xcresult
+*.xcarchive
+*.ipa
+Payload/
+screenshots/
+.DS_Store
+.claude/
+.t3/
+.env*
