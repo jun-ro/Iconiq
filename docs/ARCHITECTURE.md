@@ -177,6 +177,14 @@ Hex, not its name, logo or character. Support Dynamic Type, VoiceOver and Reduce
 
 Launch arguments for screenshots: `--demo <home|empty|live|speakers|notes|media|settings>`.
 
+## Reference device
+
+iPhone 14 Pro (A16, 6 GB memory, Dynamic Island) on iOS 26. Apple speech is the default there. FluidAudio's
+Parakeet Unified int8 encoder cannot load on A16 (FluidAudio issue 828), and nobody has shown that the
+Nemotron int8 encoder can. So after installing a FluidAudio model, load it once and run a short silent test
+before reporting it as installed. If that fails, say so plainly and keep using Apple speech. A failed model
+must never stop a recording.
+
 ## Not proven yet
 
 These need a real iPhone: speed, heat, battery and memory over 3 hours, recording with the screen locked,
