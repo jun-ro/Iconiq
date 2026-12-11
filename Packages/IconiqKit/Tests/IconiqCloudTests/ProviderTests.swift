@@ -38,12 +38,15 @@ final class ProviderTests: XCTestCase {
         let initial = await store.settings()
         XCTAssertEqual(initial?.preset, .openCodeGo)
         XCTAssertEqual(initial?.model, "deepseek-v4.1-flash")
-        XCTAssertFalse(await store.hasKey())
+        var hasKey = await store.hasKey()
+        XCTAssertFalse(hasKey)
 
         let settings = ProviderSettings(preset: .openRouter, baseURL: ProviderPresets.preset(for: .openRouter).baseURL, model: "openai/gpt-4o-mini")
         try await store.save(settings, key: "secret-key-123")
-        XCTAssertEqual(await store.settings(), settings)
-        XCTAssertTrue(await store.hasKey())
+        let savedSettings = await store.settings()
+        XCTAssertEqual(savedSettings, settings)
+        hasKey = await store.hasKey()
+        XCTAssertTrue(hasKey)
         XCTAssertEqual(try secrets.read(ProviderStore.secretName), "secret-key-123")
         // The key itself is not in UserDefaults.
         XCTAssertNil(suite.string(forKey: ProviderStore.secretName))
@@ -51,11 +54,14 @@ final class ProviderTests: XCTestCase {
 
         // key == nil keeps the saved key.
         try await store.save(settings, key: nil)
-        XCTAssertTrue(await store.hasKey())
+        hasKey = await store.hasKey()
+        XCTAssertTrue(hasKey)
 
         try await store.removeKey()
-        XCTAssertFalse(await store.hasKey())
-        XCTAssertEqual(await store.settings(), settings)
+        hasKey = await store.hasKey()
+        XCTAssertFalse(hasKey)
+        let settingsAfterRemove = await store.settings()
+        XCTAssertEqual(settingsAfterRemove, settings)
     }
 
     func testSaveValidatesSchemeModelAndKey() async {

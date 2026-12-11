@@ -134,6 +134,15 @@ final class NotesEngineTests: XCTestCase {
         return stream
     }
 
+    // XCTAssert autoclosures cannot await, so waits go through this helper.
+    private func assertWaitTrue(
+        _ predicate: @escaping () -> Bool, _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let ok = await waitUntil(predicate)
+        XCTAssertTrue(ok, message, file: file, line: line)
+    }
+
     private func waitUntil(_ predicate: @escaping () -> Bool, timeoutSeconds: Double = 5) async -> Bool {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
@@ -174,7 +183,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { llm.requestCount == 1 })
+        await assertWaitTrue( { llm.requestCount == 1 })
 
         // Only ~0s later: no second pass even with new words.
         await engine.add([segment(1, words: ["c", "d"])], focusedSlot: nil)
@@ -183,8 +192,8 @@ final class NotesEngineTests: XCTestCase {
 
         clock.advance(by: 121)
         await engine.add([], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { llm.requestCount == 2 })
-        XCTAssertTrue(await waitUntil { collector.notes.last?.title == "Two" })
+        await assertWaitTrue( { llm.requestCount == 2 })
+        await assertWaitTrue( { collector.notes.last?.title == "Two" })
     }
 
     func testSegmentsArrivingDuringRequestAreNotLost() async {
@@ -199,13 +208,13 @@ final class NotesEngineTests: XCTestCase {
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
         // The first request is now in flight (300 ms); this segment arrives during it.
-        XCTAssertTrue(await waitUntil { llm.requestCount == 1 })
+        await assertWaitTrue( { llm.requestCount == 1 })
         await engine.add([segment(1, words: ["c", "d"])], focusedSlot: nil)
 
-        XCTAssertTrue(await waitUntil { collector.notes.contains { $0.coveredThrough == 0 && $0.revision == 1 } },
+        await assertWaitTrue( { collector.notes.contains { $0.coveredThrough == 0 && $0.revision == 1 } },
                       "first pass must only cover its snapshot; got \(collector.notes)")
-        XCTAssertTrue(await waitUntil { llm.requestCount == 2 }, "segment 1 must be picked up by a later pass")
-        XCTAssertTrue(await waitUntil { collector.notes.last?.coveredThrough == 1 })
+        await assertWaitTrue( { llm.requestCount == 2 }, "segment 1 must be picked up by a later pass")
+        await assertWaitTrue( { collector.notes.last?.coveredThrough == 1 })
         XCTAssertEqual(llm.allRequests.last?.user.contains("[1]") == true, true)
     }
 
@@ -219,7 +228,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { collector.containsStatus { if case .retrying = $0 { return true }; return false } })
+        await assertWaitTrue( { collector.containsStatus { if case .retrying = $0 { return true }; return false } })
         XCTAssertEqual(llm.requestCount, 1)
         // Watermark untouched by the invalid patch.
         XCTAssertTrue(collector.notes.allSatisfy { $0.coveredThrough == -1 && $0.revision == 0 }, "\(collector.notes)")
@@ -230,7 +239,7 @@ final class NotesEngineTests: XCTestCase {
         XCTAssertEqual(llm.requestCount, 1)
 
         clock.advance(by: 61)
-        XCTAssertTrue(await waitUntil { collector.notes.last?.title == "Recovered" })
+        await assertWaitTrue( { collector.notes.last?.title == "Recovered" })
         XCTAssertEqual(collector.notes.last?.coveredThrough, 1)
     }
 
@@ -242,7 +251,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { collector.containsStatus { $0 == .failed(.unauthorized) } })
+        await assertWaitTrue( { collector.containsStatus { $0 == .failed(.unauthorized) } })
 
         clock.advance(by: 10_000)
         await engine.add([segment(1, words: ["c", "d"])], focusedSlot: nil)
@@ -259,7 +268,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { collector.containsStatus { if case .retrying(let at) = $0 { return abs(at.timeIntervalSince1970 - (1_800_000_000 + 30)) < 0.001 }; return false } },
+        await assertWaitTrue( { collector.containsStatus { if case .retrying(let at) = $0 { return abs(at.timeIntervalSince1970 - (1_800_000_000 + 30)) < 0.001 }; return false } },
                       "\(collector.statuses)")
 
         clock.advance(by: 29)
@@ -268,7 +277,7 @@ final class NotesEngineTests: XCTestCase {
         XCTAssertEqual(llm.requestCount, 1)
 
         clock.advance(by: 2)
-        XCTAssertTrue(await waitUntil { collector.notes.last?.title == "Back" })
+        await assertWaitTrue( { collector.notes.last?.title == "Back" })
     }
 
     func testOfflineWaitsForNetworkThenRetriesOnReconnect() async {
@@ -280,10 +289,10 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { collector.containsStatus { $0 == .waitingForNetwork } })
+        await assertWaitTrue( { collector.containsStatus { $0 == .waitingForNetwork } })
 
         network.emit(true)
-        XCTAssertTrue(await waitUntil { collector.notes.last?.title == "Online" })
+        await assertWaitTrue( { collector.notes.last?.title == "Online" })
         XCTAssertEqual(llm.requestCount, 2)
     }
 
@@ -294,7 +303,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: ["a", "b"]), segment(1, words: ["c", "d"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { collector.notes.last?.coveredThrough == 1 })
+        await assertWaitTrue( { collector.notes.last?.coveredThrough == 1 })
         XCTAssertEqual(collector.notes.last?.revision, 0)
         XCTAssertTrue(collector.containsStatus { if case .failed(.refused) = $0 { return true }; return false })
     }
@@ -312,14 +321,14 @@ final class NotesEngineTests: XCTestCase {
             segment(0, .slot(1), words: ["focusedword", "here"]),
             segment(1, .slot(0), words: ["otherword", "ignored"]),
         ], focusedSlot: 1)
-        XCTAssertTrue(await waitUntil { llm.requestCount == 1 })
+        await assertWaitTrue( { llm.requestCount == 1 })
         let firstUser = llm.allRequests[0].user
         XCTAssertTrue(firstUser.contains("focusedword"), firstUser)
         XCTAssertFalse(firstUser.contains("otherword"), firstUser)
 
         // Changing focus mid-session: the next pass sends the new speaker.
         await engine.add([segment(2, .slot(0), words: ["nowfocus", "yes"])], focusedSlot: 0)
-        XCTAssertTrue(await waitUntil { llm.requestCount == 2 })
+        await assertWaitTrue( { llm.requestCount == 2 })
         let secondUser = llm.allRequests[1].user
         XCTAssertTrue(secondUser.contains("nowfocus"), secondUser)
         XCTAssertFalse(secondUser.contains("focusedword"), secondUser)
@@ -398,7 +407,7 @@ final class NotesEngineTests: XCTestCase {
         let task = Task {
             try await engine.finalize(session: UUID(), transcript: [segment(0, words: ["a", "b"])], focusedSlot: nil)
         }
-        XCTAssertTrue(await waitUntil { llm.requestCount == 1 })
+        await assertWaitTrue( { llm.requestCount == 1 })
         task.cancel()
         do {
             _ = try await task.value
@@ -418,7 +427,7 @@ final class NotesEngineTests: XCTestCase {
         _ = await startEngine(engine, collector: collector)
 
         await engine.add([segment(0, words: [evil, "cells", "exist"])], focusedSlot: nil)
-        XCTAssertTrue(await waitUntil { llm.requestCount == 1 })
+        await assertWaitTrue( { llm.requestCount == 1 })
         let request = llm.allRequests[0]
         // The injection text is present only inside the fenced data section...
         XCTAssertTrue(request.user.contains(evil))
