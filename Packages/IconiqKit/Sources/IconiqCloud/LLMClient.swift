@@ -59,7 +59,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
     public static func makeSession(timeout: TimeInterval = 60) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
-        configuration.httpShouldHandleCookies = false
+        configuration.httpCookieStorage = nil
         return URLSession(configuration: configuration, delegate: RedirectGuardDelegate(), delegateQueue: nil)
     }
 
@@ -74,7 +74,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         guard (try? ProviderStore.validate(settings)) != nil else {
             throw LLMError.refused("The provider address is not a secure HTTPS address.")
         }
-        guard let key = try? resolveKey(), let key else {
+        guard let key = currentKey() else {
             throw LLMError.notConfigured
         }
 
@@ -145,7 +145,7 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
         urlRequest.httpMethod = "GET"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         urlRequest.setValue("Iconiq/\(version)", forHTTPHeaderField: "User-Agent")
-        if let key = try? resolveKey(), let key {
+        if let key = currentKey() {
             urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await perform(urlRequest)
@@ -180,6 +180,10 @@ public final class LLMClient: @unchecked Sendable, LLMCompleting {
     }
 
     // MARK: - internals
+
+    private func currentKey() -> String? {
+        do { return try resolveKey() } catch { return nil }
+    }
 
     private func resolveKey() throws -> String? {
         if let secrets {

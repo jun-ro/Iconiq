@@ -57,7 +57,7 @@ final class StubURLProtocol: URLProtocol {
 func stubSession() -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [StubURLProtocol.self]
-    configuration.httpShouldHandleCookies = false
+    configuration.httpCookieStorage = nil
     return URLSession(configuration: configuration)
 }
 
