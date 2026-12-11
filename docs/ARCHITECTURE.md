@@ -18,8 +18,9 @@ this file wins.
 | Topic | Decision |
 |---|---|
 | Minimum iOS | 17.0. Newer APIs sit behind `if #available` |
-| Speech, default on iOS 26+ | Apple `SpeechAnalyzer` / `SpeechTranscriber`: no model shipped by us |
-| Speech, high accuracy, and default below iOS 26 | FluidAudio Nemotron Streaming EN 0.6B, 560 ms tier, about 600 MB on demand |
+| Speech, default everywhere | FluidAudio Nemotron Streaming EN 0.6B, 560 ms tier, about 600 MB on demand. The user rejected Apple speech as slow and inaccurate |
+| Speech, backup if Nemotron cannot run | Parakeet Unified EN streaming, **fp16** encoder, about 1.2 GB. Confirmed to load on A16 (FluidAudio issue 828). Known to drop words after pauses (issue 1194), so backup only |
+| Apple `SpeechAnalyzer` | Manual choice in Settings only. Never default, never switched to without asking |
 | Speaker focus | FluidAudio Nemotron-3 diarizer, preset `fast32-split-w8a8`, about 95 MB on demand, optional |
 | Known voices | CAM++ embedding, stored as a vector only. The app suggests a match, the user confirms |
 | Voice separation | Not in v1. Overlapping speech is marked, never guessed |
@@ -69,7 +70,7 @@ AVAudioEngine tap -> 16 kHz mono Float32 AudioChunk (absolute startSample)
 SpeakerAttributor (Core) joins words and frames by absolute time, never by arrival order.
 ```
 
-- Raw audio is saved only if the user turns that on.
+- Audio is kept after a session only if the user turns that on. See Reference device for the temporary safety file.
 - Queues between stages are bounded. If the diarizer falls behind, drop diarization, never speech.
 - Settled words are appended to disk at least every 5 seconds.
 - **Nemotron rollover.** FluidAudio re-decodes its whole token list on every partial, so cost grows with
@@ -176,6 +177,22 @@ Other color and motion tokens are in `docs/research/06-hex-and-design.md`, secti
 Hex, not its name, logo or character. Support Dynamic Type, VoiceOver and Reduce Motion from the start.
 
 Launch arguments for screenshots: `--demo <home|empty|live|speakers|notes|media|settings>`.
+
+## Reference device
+
+iPhone 14 Pro (A16, 6 GB memory, Dynamic Island) on iOS 26.
+
+- Nobody has shown that the Nemotron int8 encoder runs on A16. Use the `encoder_int8_v2` file that FluidAudio
+  0.18.6 downloads. Try `.cpuAndNeuralEngine` first with a time limit, then `.cpuOnly`. FluidAudio's own notes
+  say CPU is the better iOS choice for this encoder (fast load, about 140 MB). Remember what worked per model
+  and OS version.
+- After installing a model, load it once and run a short test before reporting it as installed.
+- If the engine fails during a lecture, never switch to Apple speech and never stop recording. Keep writing
+  audio, show that text will follow, and transcribe the saved audio afterwards.
+- For that reason every session writes a small temporary safety audio file. It is deleted once the transcript
+  is complete, unless the user keeps audio.
+- With no model installed, the first screen asks for the download. Start stays available and records audio to
+  transcribe later.
 
 ## Not proven yet
 
