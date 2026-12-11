@@ -59,8 +59,8 @@ struct World {
             makeSpeakerTracker: { trackerFactory.make() },
             voiceMatching: voiceFake,
             cleaner: cleanerFake,
-            transcribeFile: { url, start, engine in
-                transcriberFake.transcribe(url: url, startTime: start, engine: engine)
+            transcribeFile: { url, start, end, engine in
+                transcriberFake.transcribe(url: url, startTime: start, endTime: end, engine: engine)
             },
             thermalStates: { thermalFake.stream() },
             clock: clock,

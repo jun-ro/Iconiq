@@ -48,7 +48,7 @@ final class FinisherAndControllerTests: XCTestCase {
         let world = World()
         let seg = TranscriptSegment(id: 0, words: [word("Done.", 0, 1)])
         let meta = try await seed(world, phase: .needsNotes, segments: [seg], recovery: SessionRecovery(
-            transcriptComplete: true, lastSettledEnd: 1, duration: 1
+            transcriptComplete: true, lastSettledEnd: 1, duration: 1, notesFinalized: true
         ), duration: 1)
         try await world.store.save(LectureNotes(title: "Saved", revision: 1, coveredThrough: 0), for: meta.id)
 
@@ -128,6 +128,7 @@ final class FinisherAndControllerTests: XCTestCase {
         await waitUntil("finalize entered") { await world.notes.finalizeCalls == 1 }
         // "Kill" the run: cancel, then let the gated call observe cancellation.
         let cancelling = Task { await finisher.cancel(meta.id) }
+        for _ in 0..<100 { await Task.yield() }
         await world.notes.releaseGate()
         await cancelling.value
         _ = await task.value
@@ -194,7 +195,7 @@ final class FinisherAndControllerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: world.safetyURL(meta.id).path), "keepAudio keeps the safety file")
     }
 
-    func testMissingSafetyAudioNeverDeletesAndWaits() async throws {
+    func testMissingSafetyAudioStillGetsNotes() async throws {
         let world = World()
         let seg = TranscriptSegment(id: 0, words: [word("First.", 0, 1)])
         let meta = SessionMeta(title: "Lecture", duration: 2, phase: .needsNotes, engine: .nemotron)
@@ -206,7 +207,9 @@ final class FinisherAndControllerTests: XCTestCase {
         let finisher = SessionFinisher(deps: world.deps)
         await finisher.continueSession(meta.id)
         let hoisted22 = try await world.store.load(meta.id).phase
-        XCTAssertEqual(hoisted22, .needsNotes)
+        XCTAssertEqual(hoisted22, .ready, "the audio will not come back, so waiting helps nobody")
+        let recovery = SessionRecoveryStore.load(from: world.deps.sessionDirectory(meta.id))
+        XCTAssertEqual(recovery.gaps.map(\.filled), [false], "the gap stays on record")
         let hoisted23 = try await world.store.transcript(meta.id).flatMap(\.words).map(\.text)
         XCTAssertEqual(hoisted23, ["First."])
     }
@@ -317,7 +320,120 @@ final class FinisherAndControllerTests: XCTestCase {
         ), duration: 1)
         let controller = world.makeController()
         await controller.refresh()
-        XCTAssertEqual(controller.sessions.first?.id, meta.id)
-        XCTAssertEqual(controller.sessions.first?.phase, .ready)
+        XCTAssertEqual(controller.sessions.first?.id, meta.id, "listed before recovery ends")
+        await waitUntil("recovered") { controller.sessions.first?.phase == .ready }
+    }
+
+    func testCrashRereadsAudioAfterLastSavedWord() async throws {
+        let world = World()
+        // Five seconds of words were heard but not written before the crash.
+        let seg = TranscriptSegment(id: 0, words: [word("Saved.", 0, 1)])
+        let meta = try await seed(world, phase: .recording, segments: [seg], recovery: SessionRecovery(
+            lastSettledEnd: 5, duration: 5
+        ), duration: 0)
+        world.transcriber.script = [word("Saved.", 0, 1), word("Heard", 2, 3), word("only.", 4, 5), word("Later.", 7, 8)]
+        await SessionFinisher(deps: world.deps).recoverAtLaunch()
+        let transcript = try await world.store.transcript(meta.id)
+        XCTAssertEqual(transcript.flatMap(\.words).map(\.text), ["Saved.", "Heard", "only.", "Later."])
+    }
+
+    func testRecoveredTextKeepsIdsThatNotesCite() async throws {
+        let world = World()
+        let first = TranscriptSegment(id: 0, words: [word("One.", 0, 1)])
+        let third = TranscriptSegment(id: 1, words: [word("Three.", 2, 3)])
+        let meta = try await seed(world, phase: .needsNotes, segments: [first, third], recovery: SessionRecovery(
+            gaps: [SessionRecovery.Gap(start: 1, end: 2)], lastSettledEnd: 3, duration: 3
+        ), duration: 3)
+        world.transcriber.script = [word("Two.", 1, 2), word("Three", 2.1, 3)]
+        await SessionFinisher(deps: world.deps).continueSession(meta.id)
+        let transcript = try await world.store.transcript(meta.id)
+        XCTAssertEqual(transcript.map(\.text), ["One.", "Two.", "Three."], "spoken order, nothing past the gap")
+        XCTAssertEqual(transcript.map(\.id), [0, 2, 1])
+    }
+
+    func testUnreadableAudioStopsBlockingNotesButIsKept() async throws {
+        let world = World()
+        let seg = TranscriptSegment(id: 0, words: [word("First.", 0, 1)])
+        let meta = try await seed(world, phase: .needsNotes, segments: [seg], recovery: SessionRecovery(
+            gaps: [SessionRecovery.Gap(start: 1, end: 2)], lastSettledEnd: 1, duration: 2
+        ), duration: 2)
+        world.transcriber.error = SpeechError.modelFailed("bad audio")
+        let finisher = SessionFinisher(deps: world.deps)
+        for _ in 0..<2 { await finisher.continueSession(meta.id) }
+        let waiting = try await world.store.load(meta.id).phase
+        XCTAssertEqual(waiting, .needsNotes)
+        await finisher.continueSession(meta.id)
+        let done = try await world.store.load(meta.id).phase
+        XCTAssertEqual(done, .ready)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: world.safetyURL(meta.id).path))
+    }
+
+    func testRenameDuringFinalNotesSurvives() async throws {
+        let world = World()
+        let seg = TranscriptSegment(id: 0, words: [word("Done.", 0, 1)])
+        let meta = try await seed(world, phase: .needsNotes, segments: [seg], recovery: SessionRecovery(
+            transcriptComplete: true, lastSettledEnd: 1, duration: 1
+        ), duration: 1)
+        await world.notes.closeGate()
+        let detail = SessionDetail(deps: world.deps, finisher: world.finisher, meta: meta)
+        let finisher = world.finisher
+        let task = Task { await finisher.continueSession(meta.id) }
+        await waitUntil("finalize entered") { await world.notes.finalizeCalls == 1 }
+        await detail.rename(to: "Mine")
+        await world.notes.releaseGate()
+        await task.value
+        let loaded = try await world.store.load(meta.id)
+        XCTAssertEqual(loaded.title, "Mine")
+        XCTAssertEqual(loaded.phase, .ready)
+    }
+
+    func testDetailShowsWhyNotesFailedAndFollowsMedia() async throws {
+        let world = World()
+        let seg = TranscriptSegment(id: 0, words: [word("Done.", 0, 1)])
+        let meta = try await seed(world, phase: .needsNotes, segments: [seg], recovery: SessionRecovery(
+            transcriptComplete: true, lastSettledEnd: 1, duration: 1
+        ), duration: 1)
+        await world.notes.setFinalizeError(LLMError.refused("No lectures."))
+        let detail = SessionDetail(deps: world.deps, finisher: world.finisher, meta: meta)
+        await detail.load()
+        await detail.retryNotes()
+        XCTAssertEqual(detail.notesStatus, .failed(.refused("No lectures.")))
+        await world.notes.setFinalizeError(nil)
+        await detail.retryNotes()
+        XCTAssertEqual(detail.notesStatus, .idle)
+        await waitUntil("media result shown") {
+            if case .finished = detail.media { return true }
+            return false
+        }
+
+        // A later launch has no memory of the run but still finds the video.
+        let relaunched = SessionDetail(deps: world.deps, finisher: SessionFinisher(deps: world.deps), meta: meta)
+        await relaunched.load()
+        guard case .finished = relaunched.media else {
+            return XCTFail("expected media after relaunch, got \(String(describing: relaunched.media))")
+        }
+    }
+
+    func testDiscardingFromTheLiveScreenAllowsANewSession() async throws {
+        let world = World()
+        let controller = world.makeController()
+        try await controller.startSession()
+        await controller.live?.discard()
+        await waitUntil("live session cleared") { controller.live == nil }
+        XCTAssertTrue(controller.sessions.isEmpty)
+        try await controller.startSession()
+        XCTAssertNotNil(controller.live)
+        await controller.live?.discard()
+    }
+
+    func testRecoveryNeverTouchesTheLiveSession() async throws {
+        let world = World()
+        let controller = world.makeController()
+        try await controller.startSession()
+        let id = try XCTUnwrap(controller.live?.meta.id)
+        await world.finisher.recoverAtLaunch()
+        let phase = try await world.store.load(id).phase
+        XCTAssertEqual(phase, .recording)
+        await controller.live?.discard()
     }
 }

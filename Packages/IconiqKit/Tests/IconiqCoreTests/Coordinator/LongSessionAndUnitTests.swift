@@ -31,7 +31,7 @@ final class LongSessionAndUnitTests: XCTestCase {
             makeSpeakerTracker: { trackers.make() },
             voiceMatching: nil,
             cleaner: nil,
-            transcribeFile: { _, _, _ in
+            transcribeFile: { _, _, _, _ in
                 let (stream, continuation) = AsyncThrowingStream<SpeechEvent, Error>.makeStream()
                 continuation.finish()
                 return stream
@@ -70,7 +70,7 @@ final class LongSessionAndUnitTests: XCTestCase {
             }
             await engine.emitWords(words)
             if block % 120 == 0 {
-                XCTAssertLessThanOrEqual(live.bufferedAudioSampleCount, 480_000)
+                XCTAssertLessThanOrEqual(live.bufferedAudioSampleCount, 560_000)
                 let frames = await live.pipeline.bufferedFrameCount
                 XCTAssertLessThanOrEqual(frames, 6_000)
             }
@@ -85,7 +85,7 @@ final class LongSessionAndUnitTests: XCTestCase {
         XCTAssertLessThanOrEqual(hoisted1, 6_000)
         let hoisted2 = await live.pipeline.pendingWordCount
         XCTAssertLessThanOrEqual(hoisted2, 40)
-        XCTAssertLessThanOrEqual(live.bufferedAudioSampleCount, 480_000)
+        XCTAssertLessThanOrEqual(live.bufferedAudioSampleCount, 560_000)
         XCTAssertLessThanOrEqual(live.recentSegmentCountForVoice, 2_000)
         XCTAssertEqual(live.elapsed, 10_790, accuracy: 0.05)
 

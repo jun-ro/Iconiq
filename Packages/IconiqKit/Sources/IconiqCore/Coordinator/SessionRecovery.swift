@@ -21,7 +21,9 @@ public struct SessionRecovery: Codable, Equatable, Sendable {
     }
 
     public var gaps: [Gap]
-    /// True only once every gap is filled and the segments are saved.
+    /// True once nothing more can be added to the transcript: every gap is
+    /// filled, or the audio for it is gone or unreadable. False while
+    /// recording, so a crash always leads to a check of the safety audio.
     public var transcriptComplete: Bool
     /// End of the last settled word received live.
     public var lastSettledEnd: TimeInterval
@@ -31,6 +33,9 @@ public struct SessionRecovery: Codable, Equatable, Sendable {
     public var userRenamedTitle: Bool
     /// The final notes pass succeeded for the current transcript.
     public var notesFinalized: Bool
+    /// Times the safety audio could not be transcribed for a reason other
+    /// than a missing model.
+    public var fillFailures: Int
 
     public init(
         gaps: [Gap] = [],
@@ -38,7 +43,8 @@ public struct SessionRecovery: Codable, Equatable, Sendable {
         lastSettledEnd: TimeInterval = 0,
         duration: TimeInterval = 0,
         userRenamedTitle: Bool = false,
-        notesFinalized: Bool = false
+        notesFinalized: Bool = false,
+        fillFailures: Int = 0
     ) {
         self.gaps = gaps
         self.transcriptComplete = transcriptComplete
@@ -46,6 +52,7 @@ public struct SessionRecovery: Codable, Equatable, Sendable {
         self.duration = duration
         self.userRenamedTitle = userRenamedTitle
         self.notesFinalized = notesFinalized
+        self.fillFailures = fillFailures
     }
 
     public var openGapStart: TimeInterval? {

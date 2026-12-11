@@ -48,9 +48,11 @@ public struct SystemClock: SessionClock {
 /// - `voiceMatching` is optional: without it there are no voice suggestions
 ///   and `rememberVoice` throws.
 /// - `cleaner` is optional: without it `hiddenWords` stays empty.
-/// - `transcribeFile` transcribes the safety audio from `startTime` onward
-///   with the given engine, emitting words at absolute session times.
-/// - `thermalStates` streams `ProcessInfo.ThermalState` changes.
+/// - `transcribeFile` transcribes the safety audio from `startTime` to
+///   `endTime` (nil means the end of the file) with the given engine,
+///   emitting words at absolute session times.
+/// - `thermalStates` streams `ProcessInfo.ThermalState` readings on a steady
+///   interval, not only on change: resuming needs two cooler readings.
 public struct AppDependencies: Sendable {
     public var store: any SessionStoring
     public var models: any ModelManaging
@@ -67,7 +69,7 @@ public struct AppDependencies: Sendable {
     public var voiceMatching: (any VoiceMatching)?
     public var cleaner: (any SpeechCleaning)?
 
-    public var transcribeFile: @Sendable (_ url: URL, _ startTime: TimeInterval, _ engine: SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error>
+    public var transcribeFile: @Sendable (_ url: URL, _ startTime: TimeInterval, _ endTime: TimeInterval?, _ engine: SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error>
     public var thermalStates: @Sendable () -> AsyncStream<ProcessInfo.ThermalState>
 
     public var clock: any SessionClock
@@ -90,7 +92,7 @@ public struct AppDependencies: Sendable {
         makeSpeakerTracker: @escaping @Sendable () -> (any SpeakerTracking)?,
         voiceMatching: (any VoiceMatching)? = nil,
         cleaner: (any SpeechCleaning)? = nil,
-        transcribeFile: @escaping @Sendable (URL, TimeInterval, SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error>,
+        transcribeFile: @escaping @Sendable (URL, TimeInterval, TimeInterval?, SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error>,
         thermalStates: @escaping @Sendable () -> AsyncStream<ProcessInfo.ThermalState>,
         clock: any SessionClock,
         defaults: UserDefaults,

@@ -1,22 +1,34 @@
 import Foundation
 
+/// Something about a finished session changed while its screen may be open.
+public enum SessionChange: Sendable {
+    case media(MediaStage)
+    /// Transcript, notes or details were saved. Read them again.
+    case saved
+}
+
 /// Continues a session after Finish, and again at app launch, from whatever
 /// phase it reached. Every step is idempotent and persisted before the next
 /// begins, so an app kill at any point resumes cleanly:
 ///
 /// 1. Fill missing transcript gaps from the safety audio (`recovery.json`
 ///    records them; re-running de-duplicates by time and text).
-/// 2. Delete the safety audio only after the completed transcript is saved,
-///    and only when `keepAudio` is off.
+/// 2. Delete the safety audio only after every gap is filled and saved, and
+///    only when `keepAudio` is off.
 /// 3. Final notes pass (`.needsNotes` while there is no key or on failure,
 ///    including 401; the transcript stays fully usable).
 /// 4. Media when `autoMakeMedia` is on (or when forced by the detail screen).
 /// 5. Sync.
+///
+/// Segment ids never change here: notes and media cite them. Recovered text
+/// gets new ids and the store returns segments in spoken order.
 public actor SessionFinisher {
     private let deps: AppDependencies
     private var running: [UUID: Task<Void, Never>] = [:]
-    private var runningTokens: [UUID: UUID] = [:]
     private var stages: [UUID: MediaStage] = [:]
+    private var notesErrors: [UUID: LLMError] = [:]
+    private var recording: Set<UUID> = []
+    private var watchers: [UUID: [UUID: AsyncStream<SessionChange>.Continuation]] = [:]
 
     public init(deps: AppDependencies) {
         self.deps = deps
@@ -27,38 +39,76 @@ public actor SessionFinisher {
         stages[id]
     }
 
+    /// Why the last final notes pass failed, if it did.
+    public func notesError(for id: UUID) -> LLMError? {
+        notesErrors[id]
+    }
+
+    /// The session being recorded looks like a crashed one on disk. While it
+    /// is marked here, nothing in this actor touches it.
+    public func beginRecording(_ id: UUID) {
+        recording.insert(id)
+    }
+
+    public func endRecording(_ id: UUID) {
+        recording.remove(id)
+    }
+
+    /// Media progress and saved changes for one session, for as long as the
+    /// caller keeps reading.
+    public func changes(for id: UUID) -> AsyncStream<SessionChange> {
+        let (stream, continuation) = AsyncStream<SessionChange>.makeStream(bufferingPolicy: .bufferingNewest(20))
+        let token = UUID()
+        watchers[id, default: [:]][token] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeWatcher(token, for: id) }
+        }
+        return stream
+    }
+
+    private func removeWatcher(_ token: UUID, for id: UUID) {
+        watchers[id]?[token] = nil
+        if watchers[id]?.isEmpty == true { watchers[id] = nil }
+    }
+
+    private func send(_ change: SessionChange, for id: UUID) {
+        guard let current = watchers[id] else { return }
+        for continuation in current.values { continuation.yield(change) }
+    }
+
     /// Cancels any running continuation for the session and waits for it to
     /// stop, so deleting the folder afterwards cannot be undone by a late
     /// write.
     public func cancel(_ id: UUID) async {
-        guard let task = running[id] else { return }
-        task.cancel()
-        await task.value
-        if running[id] != nil {
-            running[id] = nil
-            runningTokens[id] = nil
-        }
+        let task = running[id]
+        task?.cancel()
+        await deps.media.cancel(session: id)
+        await task?.value
     }
 
     /// Continues one session through its remaining steps. Safe to call
     /// repeatedly and concurrently for the same session (calls join).
     public func continueSession(_ id: UUID, forceMedia: Bool = false) async {
-        if let existing = running[id] {
+        guard !recording.contains(id) else { return }
+        while let existing = running[id] {
             await existing.value
             if !forceMedia { return }
-            // Fall through: a forced media request still gets its run below
-            // unless the join already finished the session.
+            // A forced media request still gets its own run below, unless the
+            // one it waited for already finished the session.
             if let meta = try? await deps.store.load(id), meta.phase == .ready { return }
         }
-        let token = UUID()
-        let task = Task { await self.perform(id, forceMedia: forceMedia) }
-        running[id] = task
-        runningTokens[id] = token
-        await task.value
-        if runningTokens[id] == token {
-            running[id] = nil
-            runningTokens[id] = nil
+        let task = Task {
+            await self.perform(id, forceMedia: forceMedia)
+            self.runEnded(id)
         }
+        running[id] = task
+        await task.value
+    }
+
+    /// Runs inside the task itself, so `running` is clear before any waiter resumes.
+    private func runEnded(_ id: UUID) {
+        running[id] = nil
+        send(.saved, for: id)
     }
 
     /// At launch, every session not yet `.ready` continues. Sessions still
@@ -74,42 +124,41 @@ public actor SessionFinisher {
 
     // MARK: - Steps
 
+    private enum FillResult {
+        case complete
+        /// Try again later (model missing, transcription failed, cancelled).
+        case waiting
+    }
+
     private func perform(_ id: UUID, forceMedia: Bool) async {
         guard var meta = try? await deps.store.load(id) else { return }
         let directory = deps.sessionDirectory(id)
         var recovery = SessionRecoveryStore.load(from: directory)
 
         if meta.phase == .recording {
+            // The app ended without Finish. Up to several seconds of words and
+            // bookkeeping were never written, so check the audio after the
+            // last saved word. Saved before the phase, or a second crash here
+            // would hide that this check is still due.
+            await addTailGap(id: id, recovery: &recovery)
+            recovery.transcriptComplete = false
+            persist(recovery, in: directory)
             meta.phase = .needsNotes
-            try? await deps.store.save(meta)
+            await commit(meta)
         }
 
         // 1. Transcript gaps from the safety audio.
         if !recovery.transcriptComplete {
-            let filled = await fillGaps(id: id, meta: &meta, recovery: &recovery, directory: directory)
-            if Task.isCancelled { return }
-            if !filled {
-                // Safety audio missing or transcription failed: persist what
-                // we know and wait for a later retry. Nothing is deleted.
-                persist(recovery, in: directory)
-                try? await deps.store.save(meta)
-                return
-            }
-        }
-
-        // Gap-filled segments carry later ids than the live segments that
-        // followed them. Renumber chronologically (atomically, when the
-        // store is file-backed) so id order matches reading order before
-        // notes cite segment ids.
-        if recovery.transcriptComplete {
-            let current = (try? await deps.store.transcript(id)) ?? []
-            renumberChronologically(current, id: id)
-            if Task.isCancelled { return }
+            let result = await fillGaps(id: id, meta: &meta, recovery: &recovery, directory: directory)
+            persist(recovery, in: directory)
+            await commit(meta)
+            if Task.isCancelled || result == .waiting { return }
+            send(.saved, for: id)
         }
 
         // 2. Safety audio goes away only now: transcript complete and saved.
-        persist(recovery, in: directory)
-        if recovery.transcriptComplete, !deps.keepAudio {
+        // An unfilled gap keeps it, so nothing is lost for good.
+        if !deps.keepAudio, recovery.gaps.allSatisfy(\.filled) {
             let safety = deps.safetyAudioURL(id)
             if FileManager.default.fileExists(atPath: safety.path) {
                 try? FileManager.default.removeItem(at: safety)
@@ -117,45 +166,40 @@ public actor SessionFinisher {
         }
 
         // 3. Final notes pass.
-        if meta.phase == .needsNotes || meta.phase == .recording {
+        if meta.phase == .needsNotes {
             let transcript = (try? await deps.store.transcript(id)) ?? []
-            if transcript.isEmpty {
+            if recovery.notesFinalized {
+                // A previous run saved the final notes but died before the meta save.
+                meta.phase = .needsMedia
+                await commit(meta, title: try? await deps.store.notes(id)?.title)
+            } else if transcript.isEmpty {
                 recovery.notesFinalized = true
-                meta.phase = .needsMedia
-            } else if recovery.notesFinalized {
-                meta.phase = .needsMedia
-            } else if let existingNotes = try? await deps.store.notes(id),
-                      existingNotes.coveredThrough >= (transcript.last?.id ?? -1) {
-                // A previous run saved notes but died before the meta save.
-                recovery.notesFinalized = true
-                meta.phase = .needsMedia
-                if !recovery.userRenamedTitle, !existingNotes.title.isEmpty {
-                    meta.title = existingNotes.title
-                }
-            } else if await deps.provider.hasKey() {
-                let focused = meta.focusedSlot
-                if let finalNotes = try? await deps.notes.finalize(
-                    session: id, transcript: transcript, focusedSlot: focused
-                ) {
-                    try? await deps.store.save(finalNotes, for: id)
-                    if !recovery.userRenamedTitle, !finalNotes.title.isEmpty {
-                        meta.title = finalNotes.title
-                    }
-                    recovery.notesFinalized = true
-                    meta.phase = .needsMedia
-                }
-                // Any failure (401 included) leaves `.needsNotes`; the
-                // transcript is complete and usable, a later run retries.
-            }
-            if Task.isCancelled {
                 persist(recovery, in: directory)
-                try? await deps.store.save(meta)
-                return
+                // Nothing was said, so there is nothing to teach either.
+                meta.phase = .ready
+                await commit(meta)
+            } else if await deps.provider.hasKey() {
+                do {
+                    let finalNotes = try await deps.notes.finalize(
+                        session: id, transcript: transcript, focusedSlot: meta.focusedSlot
+                    )
+                    try await deps.store.save(finalNotes, for: id)
+                    recovery.notesFinalized = true
+                    persist(recovery, in: directory)
+                    notesErrors[id] = nil
+                    meta.phase = .needsMedia
+                    await commit(meta, title: finalNotes.title)
+                } catch {
+                    // Stays `.needsNotes`; the transcript and live notes are
+                    // usable and a later run retries.
+                    if !(error is CancellationError) {
+                        notesErrors[id] = (error as? LLMError) ?? .invalidResponse
+                    }
+                }
+                send(.saved, for: id)
             }
+            if Task.isCancelled { return }
         }
-
-        persist(recovery, in: directory)
-        try? await deps.store.save(meta)
 
         // 4. Media.
         if meta.phase == .needsMedia, forceMedia || deps.autoMakeMedia {
@@ -164,68 +208,87 @@ public actor SessionFinisher {
             for await stage in stream {
                 last = stage
                 stages[id] = stage
+                send(.media(stage), for: id)
                 if Task.isCancelled { break }
             }
+            if Task.isCancelled { return }
             if case .finished = last {
                 meta.phase = .ready
+                await commit(meta)
             }
-            persist(recovery, in: directory)
-            try? await deps.store.save(meta)
-            if Task.isCancelled { return }
         }
 
         // 5. Sync (best effort; failures stay visible in sync status and the
         //    next launch retries).
-        if recovery.transcriptComplete {
-            await deps.sync.syncNow()
-        }
+        await deps.sync.syncNow()
     }
 
-    /// Fills every unfilled gap. Returns false when the safety audio cannot
-    /// be transcribed right now, so the caller waits instead of deleting it.
+    /// Saves the fields this actor owns. The user may have renamed the session
+    /// or changed the focus since it was loaded, so those are read again.
+    private func commit(_ meta: SessionMeta, title: String? = nil) async {
+        var current = (try? await deps.store.load(meta.id)) ?? meta
+        current.phase = meta.phase
+        current.duration = max(current.duration, meta.duration)
+        if let title, !title.isEmpty,
+           !SessionRecoveryStore.load(from: deps.sessionDirectory(meta.id)).userRenamedTitle {
+            current.title = title
+        }
+        try? await deps.store.save(current)
+    }
+
+    private func addTailGap(id: UUID, recovery: inout SessionRecovery) async {
+        // An open gap already runs to the end of the file.
+        guard recovery.openGapStart == nil else { return }
+        let saved = (try? await deps.store.transcript(id)) ?? []
+        let lastWord = saved.map(\.end).max() ?? 0
+        let lastGap = recovery.gaps.compactMap(\.end).max() ?? 0
+        recovery.gaps.append(SessionRecovery.Gap(start: max(lastWord, lastGap)))
+    }
+
+    /// Fills every unfilled gap. `.waiting` means the safety audio cannot be
+    /// transcribed right now, so the caller keeps it and stops.
     private func fillGaps(
         id: UUID,
         meta: inout SessionMeta,
         recovery: inout SessionRecovery,
         directory: URL
-    ) async -> Bool {
+    ) async -> FillResult {
         let safety = deps.safetyAudioURL(id)
         var existing = (try? await deps.store.transcript(id)) ?? []
         let duration = max(meta.duration, recovery.duration, existing.last?.end ?? 0)
-
-        if recovery.gaps.allSatisfy({ $0.filled }) {
-            // No recorded gap, but a crash may have lost the tail after the
-            // last settled word. Treat that tail as a gap; de-duplication
-            // makes this harmless when the words were in fact saved.
-            if duration > recovery.lastSettledEnd + 0.25 {
-                recovery.gaps.append(SessionRecovery.Gap(
-                    start: recovery.lastSettledEnd, end: duration, filled: false
-                ))
-            }
-        }
 
         let pending = recovery.gaps.filter { !$0.filled }.sorted { $0.start < $1.start }
         guard !pending.isEmpty else {
             recovery.transcriptComplete = true
             recovery.duration = duration
-            return true
+            return .complete
         }
         guard FileManager.default.fileExists(atPath: safety.path) else {
-            return false
+            // Waiting cannot bring the audio back. Keep the gap on record and
+            // let the notes work with the text there is.
+            recovery.transcriptComplete = true
+            return .complete
         }
 
         for gap in pending {
-            if Task.isCancelled { return false }
+            if Task.isCancelled { return .waiting }
             let end = gap.end ?? max(duration, gap.start)
             let words: [TranscriptWord]
             do {
-                words = try await collectWords(url: safety, startTime: gap.start, engine: meta.engine)
+                words = try await collectWords(url: safety, gap: gap, engine: meta.engine)
             } catch {
-                return false
+                if Task.isCancelled || error is CancellationError || (error as? SpeechError) == .modelMissing {
+                    return .waiting
+                }
+                // Unreadable audio must not block the notes forever.
+                recovery.fillFailures += 1
+                guard recovery.fillFailures >= 3 else { return .waiting }
+                recovery.transcriptComplete = true
+                return .complete
             }
-            if Task.isCancelled { return false }
+            if Task.isCancelled { return .waiting }
 
-            let accepted = deduplicated(words, gapStart: gap.start, existing: existing)
+            let accepted = deduplicated(words, gap: gap, existing: existing)
             if !accepted.isEmpty {
                 let startID = (existing.map(\.id).max() ?? -1) + 1
                 var builder = SegmentBuilder(startID: startID)
@@ -237,10 +300,9 @@ public actor SessionFinisher {
                 do {
                     try await deps.store.append(decided, to: id)
                 } catch {
-                    return false
+                    return .waiting
                 }
                 existing.append(contentsOf: decided)
-                existing.sort { $0.id < $1.id }
             }
 
             // Mark filled only after the append above is durable.
@@ -248,19 +310,24 @@ public actor SessionFinisher {
                 recovery.gaps[index].end = end
                 recovery.gaps[index].filled = true
             }
-            recovery.lastSettledEnd = max(recovery.lastSettledEnd, end, existing.last?.end ?? 0)
+            recovery.lastSettledEnd = max(recovery.lastSettledEnd, end, existing.map(\.end).max() ?? 0)
             recovery.duration = max(recovery.duration, duration)
             recovery.transcriptComplete = recovery.gaps.allSatisfy { $0.filled }
             persist(recovery, in: directory)
         }
 
-        meta.duration = max(meta.duration, recovery.duration, existing.last?.end ?? 0)
-        return recovery.transcriptComplete
+        meta.duration = max(meta.duration, recovery.duration, existing.map(\.end).max() ?? 0)
+        recovery.transcriptComplete = true
+        return .complete
     }
 
-    private func collectWords(url: URL, startTime: TimeInterval, engine: SpeechEngineID) async throws -> [TranscriptWord] {
+    private func collectWords(url: URL, gap: SessionRecovery.Gap, engine: SpeechEngineID) async throws -> [TranscriptWord] {
         var words: [TranscriptWord] = []
-        for try await event in deps.transcribeFile(url, startTime, engine) {
+        // One second of lead-in and follow-on, so words at the edges are not
+        // cut in half. `deduplicated` drops what lies outside the gap.
+        let start = max(0, gap.start - 1)
+        let end = gap.end.map { $0 + 1 }
+        for try await event in deps.transcribeFile(url, start, end, engine) {
             switch event {
             case .words(let batch): words.append(contentsOf: batch)
             case .partial: break
@@ -275,12 +342,14 @@ public actor SessionFinisher {
     /// repeated fill after a crash duplicate-free.
     private func deduplicated(
         _ words: [TranscriptWord],
-        gapStart: TimeInterval,
+        gap: SessionRecovery.Gap,
         existing: [TranscriptSegment]
     ) -> [TranscriptWord] {
-        let existingWords = existing.flatMap(\.words)
+        let nearby = (gap.start - 5)...((gap.end ?? .greatestFiniteMagnitude) + 5)
+        let existingWords = existing.flatMap(\.words).filter { nearby.contains($0.start) }
         return words.filter { word in
-            if word.start < gapStart - 0.05 { return false }
+            if word.start < gap.start - 0.05 { return false }
+            if let end = gap.end, word.start >= end { return false }
             for other in existingWords {
                 let startDelta = abs(other.start - word.start)
                 if startDelta < 0.1, other.text == word.text { return false }
@@ -293,36 +362,10 @@ public actor SessionFinisher {
     }
 
     private func persist(_ recovery: SessionRecovery, in directory: URL) {
-        try? SessionRecoveryStore.save(recovery, in: directory)
-    }
-
-    /// Rewrites the transcript file with ids reassigned in start-time order
-    /// when they are not already. Only the file-backed store can be rewritten
-    /// this way; other stores keep append order (ids still increase, and the
-    /// detail screen is responsible for display order there).
-    private func renumberChronologically(_ segments: [TranscriptSegment], id: UUID) {
-        guard let fileStore = deps.store as? FileSessionStore, segments.count > 1 else { return }
-        let chronological = segments.sorted { lhs, rhs in
-            lhs.start != rhs.start ? lhs.start < rhs.start : lhs.id < rhs.id
-        }
-        let needsRewrite = zip(segments, chronological).contains { $0.id != $1.id }
-            || segments.map(\.id) != chronological.map(\.id)
-        guard needsRewrite else { return }
-        let renumbered = chronological.enumerated().map { index, segment in
-            TranscriptSegment(id: index, words: segment.words)
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .secondsSince1970
-        var data = Data()
-        for segment in renumbered {
-            guard let line = try? encoder.encode(segment) else { return }
-            data.append(line)
-            data.append(0x0A)
-        }
-        let file = fileStore.root
-            .appendingPathComponent(id.uuidString, isDirectory: true)
-            .appendingPathComponent("transcript.jsonl")
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var merged = recovery
+        // The user can rename while a long step runs here.
+        merged.userRenamedTitle = SessionRecoveryStore.load(from: directory).userRenamedTitle
+            || recovery.userRenamedTitle
+        try? SessionRecoveryStore.save(merged, in: directory)
     }
 }

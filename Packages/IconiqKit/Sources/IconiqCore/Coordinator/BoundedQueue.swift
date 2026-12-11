@@ -10,6 +10,7 @@ actor BoundedQueue<Element: Sendable> {
     private var storage: [Element] = []
     private var waiters: [UUID: AsyncStream<Element>.Continuation] = [:]
     private let capacity: Int
+    private var isClosed = false
     private(set) var droppedCount = 0
     private(set) var enqueuedCount = 0
 
@@ -18,6 +19,13 @@ actor BoundedQueue<Element: Sendable> {
     }
 
     var count: Int { storage.count }
+
+    /// No more elements will come. `dequeue` hands out what is left, then nil.
+    func close() {
+        isClosed = true
+        for waiter in waiters.values { waiter.finish() }
+        waiters.removeAll()
+    }
 
     /// Returns false (and drops the element) when full. Delivers directly to
     /// a waiting consumer when one is parked.
@@ -28,7 +36,7 @@ actor BoundedQueue<Element: Sendable> {
             enqueuedCount += 1
             return true
         }
-        guard storage.count < capacity else {
+        guard !isClosed, storage.count < capacity else {
             droppedCount += 1
             return false
         }
@@ -43,10 +51,12 @@ actor BoundedQueue<Element: Sendable> {
         return storage.removeFirst()
     }
 
-    /// Waits for the next element. Returns nil when the task was cancelled.
+    /// Waits for the next element. Returns nil when the task was cancelled
+    /// or the queue is closed and empty.
     func dequeue() async -> Element? {
         if Task.isCancelled { return nil }
         if !storage.isEmpty { return storage.removeFirst() }
+        if isClosed { return nil }
         let id = UUID()
         let (stream, continuation) = AsyncStream<Element>.makeStream(bufferingPolicy: .unbounded)
         continuation.onTermination = { [weak self] _ in

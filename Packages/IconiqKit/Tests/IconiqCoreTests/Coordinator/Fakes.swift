@@ -96,8 +96,23 @@ actor FakeEngine: SpeechEngine {
     private(set) var fedChunkCount = 0
     private(set) var fedSeconds: TimeInterval = 0
     private(set) var finishCalls = 0
+    private(set) var fedAfterFinish = 0
     private(set) var prepareCalls = 0
     var finalWords: [TranscriptWord] = []
+    /// When set, `finish` returns one word per fed chunk.
+    private var echoesChunks = false
+    private var echoed: [TranscriptWord] = []
+    private var prepareGateOpen = true
+    private var prepareWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func echoChunks() { echoesChunks = true }
+    func closePrepareGate() { prepareGateOpen = false }
+    func releasePrepareGate() {
+        prepareGateOpen = true
+        let waiters = prepareWaiters
+        prepareWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
 
     init(id: SpeechEngineID, prepareError: (any Error)? = nil) {
         self.id = id
@@ -106,6 +121,9 @@ actor FakeEngine: SpeechEngine {
 
     func prepare() async throws {
         prepareCalls += 1
+        if !prepareGateOpen {
+            await withCheckedContinuation { prepareWaiters.append($0) }
+        }
         if let prepareError { throw prepareError }
         if Task.isCancelled { throw CancellationError() }
     }
@@ -117,12 +135,19 @@ actor FakeEngine: SpeechEngine {
     }
 
     func feed(_ chunk: AudioChunk) async throws {
+        if finishCalls > 0 { fedAfterFinish += 1 }
         fedChunkCount += 1
         fedSeconds += chunk.duration
+        if echoesChunks {
+            echoed.append(TranscriptWord(
+                text: "w\(fedChunkCount)", start: chunk.startTime, end: chunk.startTime + chunk.duration, speaker: .pending
+            ))
+        }
     }
 
     func finish() async throws {
         finishCalls += 1
+        if !echoed.isEmpty { continuation?.yield(.words(echoed)) }
         if !finalWords.isEmpty { continuation?.yield(.words(finalWords)) }
         continuation?.finish()
         continuation = nil
@@ -148,6 +173,8 @@ final class EngineFactory: @unchecked Sendable {
     private(set) var requestedIDs: [SpeechEngineID] = []
     var prepareError: (any Error)?
     var prepareErrorByIndex: [Int: any Error] = [:]
+    /// Used instead of a new engine for the first request.
+    var firstEngine: FakeEngine?
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return engines.count }
 
@@ -155,7 +182,7 @@ final class EngineFactory: @unchecked Sendable {
         lock.lock()
         let index = engines.count
         let error = prepareErrorByIndex[index] ?? prepareError
-        let engine = FakeEngine(id: id, prepareError: error)
+        let engine = index == 0 && firstEngine != nil ? firstEngine! : FakeEngine(id: id, prepareError: error)
         engines.append(engine)
         requestedIDs.append(id)
         lock.unlock()
@@ -243,7 +270,12 @@ actor FakeNotes: NotesWriting {
     var finalizedTitle = "Cells"
     private(set) var addedSegmentIDs: [Int] = []
     private(set) var finalizeCalls = 0
+    private(set) var latestSpeaker: [Int: SpeakerLabel] = [:]
+    private var stream: AsyncStream<NotesEvent>.Continuation?
     private var gateOpen = true
+
+    var hasStarted: Bool { stream != nil }
+    func emit(_ event: NotesEvent) { stream?.yield(event) }
     private var gateWaiters: [CheckedContinuation<Void, Never>] = []
 
     func setFinalizeError(_ error: (any Error)?) { finalizeError = error }
@@ -257,11 +289,13 @@ actor FakeNotes: NotesWriting {
     func start(session: UUID, notes: LectureNotes?) async -> AsyncStream<NotesEvent> {
         let (stream, continuation) = AsyncStream<NotesEvent>.makeStream(bufferingPolicy: .unbounded)
         continuation.yield(.status(statusToEmit))
+        self.stream = continuation
         return stream
     }
 
     func add(_ segments: [TranscriptSegment], focusedSlot: Int?) async {
         addedSegmentIDs.append(contentsOf: segments.map(\.id))
+        for segment in segments { latestSpeaker[segment.id] = segment.words.first?.speaker }
     }
 
     func finalize(session: UUID, transcript: [TranscriptSegment], focusedSlot: Int?) async throws -> LectureNotes {
@@ -395,14 +429,22 @@ final class ThermalFake: @unchecked Sendable {
 final class TranscriberFake: @unchecked Sendable {
     private let lock = NSLock()
     var script: [TranscriptWord] = []
+    var error: (any Error)?
     private(set) var calls: [(url: URL, start: TimeInterval, engine: SpeechEngineID)] = []
 
-    func transcribe(url: URL, startTime: TimeInterval, engine: SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error> {
+    func transcribe(url: URL, startTime: TimeInterval, endTime: TimeInterval?, engine: SpeechEngineID) -> AsyncThrowingStream<SpeechEvent, Error> {
         lock.lock()
         calls.append((url, startTime, engine))
-        let words = script.filter { $0.start >= startTime - 0.001 }.sorted { $0.start < $1.start }
+        let words = script
+            .filter { $0.start >= startTime - 0.001 && $0.start < (endTime ?? .infinity) }
+            .sorted { $0.start < $1.start }
+        let failure = error
         lock.unlock()
         let (stream, continuation) = AsyncThrowingStream<SpeechEvent, Error>.makeStream(bufferingPolicy: .unbounded)
+        if let failure {
+            continuation.finish(throwing: failure)
+            return stream
+        }
         if !words.isEmpty { continuation.yield(.words(words)) }
         continuation.finish()
         return stream

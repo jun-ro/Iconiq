@@ -110,10 +110,27 @@ actor EngineBox {
     private(set) var tracker: (any SpeakerTracking)?
     private(set) var generation = 0
     private(set) var trackerGeneration = 0
+    private var isPreparing = true
+    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Audio waits in the queue while the first model loads, so the opening
+    /// words are transcribed instead of skipped.
+    func waitUntilReady() async {
+        guard isPreparing else { return }
+        await withCheckedContinuation { readyWaiters.append($0) }
+    }
+
+    func markReady() {
+        isPreparing = false
+        let waiters = readyWaiters
+        readyWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
 
     func setEngine(_ engine: (any SpeechEngine)?) -> Int {
         self.engine = engine
         generation += 1
+        markReady()
         return generation
     }
 
@@ -144,7 +161,8 @@ struct AudioRingBuffer: Sendable {
         if samples.isEmpty { startSample = chunk.startSample }
         samples.append(contentsOf: chunk.samples)
         let maxSamples = Int(windowSeconds * Double(AudioChunk.sampleRate))
-        if samples.count > maxSamples {
+        // Moving the whole window for every chunk is wasteful; let it run 5 s over.
+        if samples.count > maxSamples + 5 * AudioChunk.sampleRate {
             let drop = samples.count - maxSamples
             samples.removeFirst(drop)
             startSample += Int64(drop)
@@ -214,7 +232,7 @@ public final class LiveSession: LiveSessionControlling {
 
     private var capture: (any AudioCapturing)?
     private let box = EngineBox()
-    private let speechQueue = BoundedQueue<AudioChunk>(capacity: 120)
+    private let speechQueue = BoundedQueue<AudioChunk>(capacity: 300)
     private let trackerQueue = BoundedQueue<AudioChunk>(capacity: 30)
     private let writerQueue = BoundedQueue<TranscriptSegment>(capacity: 500)
     private let notesQueue = BoundedQueue<[TranscriptSegment]>(capacity: 200)
@@ -235,6 +253,8 @@ public final class LiveSession: LiveSessionControlling {
 
     private var isDiscarded = false
     private var isFinishing = false
+    /// Every recorded sample went through the engine or is marked as a gap.
+    private var captureDrained = false
     private var userPaused = false
     private var started = false
 
@@ -246,6 +266,7 @@ public final class LiveSession: LiveSessionControlling {
     private var writerEnqueued = 0
     private var writerProcessed = 0
 
+    private var trackerGeneration = 0
     private var trackerActive = false
     private var trackerFailed = false
     private var trackerThermalSuspended = false
@@ -257,7 +278,7 @@ public final class LiveSession: LiveSessionControlling {
     private var lastRelabelFlush: Date = .distantPast
     private var lastRecoverySave: Date = .distantPast
 
-    private var ring = AudioRingBuffer()
+    @ObservationIgnored private var ring = AudioRingBuffer()
     private var recentSegments: [TranscriptSegment] = []
     private var cleanSecondsBySlot: [Int: TimeInterval] = [:]
     private var countedCleanBySegment: [Int: [Int: TimeInterval]] = [:]
@@ -268,6 +289,8 @@ public final class LiveSession: LiveSessionControlling {
     /// Set by `AppController`: called once after `finish()` has saved, so the
     /// finisher can continue the session without blocking this return.
     var onFinished: (@Sendable (UUID) -> Void)?
+    /// Set by `AppController`: called once after `discard()` has deleted the folder.
+    var onDiscarded: (@Sendable (UUID) -> Void)?
 
     public init(deps: AppDependencies, meta: SessionMeta, cleanupEnabled: Bool, speakerFocusEnabled: Bool) {
         self.deps = deps
@@ -312,6 +335,9 @@ public final class LiveSession: LiveSessionControlling {
                     guard let self, !self.isDiscarded else { break }
                     await self.handleCaptureEvent(event)
                 }
+                guard let self, !self.isDiscarded, !self.isFinishing else { return }
+                self.status = .failed("The microphone stopped.")
+                self.persistRecovery()
             } catch {
                 guard let self, !self.isDiscarded, !self.isFinishing else { return }
                 self.status = .failed(String(describing: error))
@@ -337,7 +363,7 @@ public final class LiveSession: LiveSessionControlling {
             ring.append(chunk)
             if await speechQueue.enqueue(chunk) == false {
                 droppedSpeechChunkCount += 1
-                openGap(at: lastSettledEnd)
+                recordDroppedAudio(from: chunk.startTime, to: end)
             }
             if trackerActive {
                 if await trackerQueue.enqueue(chunk) == false {
@@ -348,10 +374,10 @@ public final class LiveSession: LiveSessionControlling {
         case .level(let value):
             level = min(1, max(0, value))
         case .interrupted:
-            if !userPaused { status = .interrupted }
+            if !userPaused, !isFinishing { status = .interrupted }
             level = 0
         case .resumed:
-            if !userPaused { status = .recording }
+            if !userPaused, !isFinishing { status = .recording }
         case .routeChanged(let name):
             // The capture owns the route; chunk `startSample` stays
             // authoritative, so session time needs no correction here.
@@ -376,7 +402,7 @@ public final class LiveSession: LiveSessionControlling {
         Task { [weak self] in
             do {
                 try await capture?.resume()
-                guard let self, !self.isDiscarded else { return }
+                guard let self, !self.isDiscarded, !self.isFinishing else { return }
                 if self.status == .paused || self.status == .interrupted { self.status = .recording }
             } catch {
                 guard let self, !self.isDiscarded else { return }
@@ -391,6 +417,7 @@ public final class LiveSession: LiveSessionControlling {
         let speechQueue = self.speechQueue
         let box = self.box
         speechFeedTask = Task.detached(priority: .utility) { [weak self] in
+            await box.waitUntilReady()
             while !Task.isCancelled {
                 guard let chunk = await speechQueue.dequeue() else { break }
                 guard let engine = await box.engine else { continue }
@@ -427,6 +454,7 @@ public final class LiveSession: LiveSessionControlling {
             openGap(at: lastSettledEnd)
             speechState = .modelMissing(gapStart: lastSettledEnd)
             persistRecovery()
+            await box.markReady()
             return
         } catch {
             await registerSpeechFailure(error)
@@ -446,9 +474,15 @@ public final class LiveSession: LiveSessionControlling {
             openGap(at: lastSettledEnd)
             speechState = .modelMissing(gapStart: lastSettledEnd)
             persistRecovery()
+            await box.markReady()
             return false
         } catch {
             await registerSpeechFailure(error)
+            return false
+        }
+        guard !isFinishing, !isDiscarded else {
+            // The lecture ended while the model was loading.
+            try? await engine.finish()
             return false
         }
         let generation = await box.setEngine(engine)
@@ -464,7 +498,7 @@ public final class LiveSession: LiveSessionControlling {
                 guard let self, !self.isDiscarded, !self.isFinishing else { return }
                 self.handleEngineFailure(SpeechError.engineUnavailable, generation: generationAtStart)
             } catch {
-                guard let self, !self.isDiscarded, !self.isFinishing else { return }
+                guard let self, !self.isDiscarded else { return }
                 self.handleEngineFailure(error, generation: generationAtStart)
             }
         }
@@ -479,7 +513,7 @@ public final class LiveSession: LiveSessionControlling {
         case .words(let words):
             guard !words.isEmpty else { return }
             if let first = words.first {
-                closeOpenGap(atOrBefore: first.start)
+                closeOpenGap(at: first.start)
             }
             partialText = ""
             restartAttempts = 0
@@ -500,7 +534,12 @@ public final class LiveSession: LiveSessionControlling {
     /// Stale generations and terminal states are ignored, so a double report
     /// cannot double-count a restart.
     private func handleEngineFailure(_ error: Error, generation: Int) {
-        guard !isDiscarded, !isFinishing, generation == speechGeneration else { return }
+        guard !isDiscarded, generation == speechGeneration else { return }
+        if isFinishing {
+            // Too late to restart. The safety audio covers the rest.
+            openGap(at: lastSettledEnd)
+            return
+        }
         // Invalidate this generation so late events from the dead engine drop.
         // -999 is the sentinel the restart path reports prepare failures with.
         speechGeneration = -999
@@ -543,6 +582,7 @@ public final class LiveSession: LiveSessionControlling {
     // MARK: Speaker tracker lifecycle
 
     private func startTracker() async {
+        guard !isFinishing, !isDiscarded else { return }
         guard let tracker = deps.makeSpeakerTracker() else {
             speakerFocus = .off
             return
@@ -561,7 +601,12 @@ public final class LiveSession: LiveSessionControlling {
     }
 
     private func adoptTracker(_ tracker: any SpeakerTracking, stream: AsyncThrowingStream<SpeakerFrames, Error>) async {
+        guard !isFinishing, !isDiscarded else {
+            try? await tracker.finish()
+            return
+        }
         let generation = await box.setTracker(tracker)
+        trackerGeneration = generation
         trackerActive = true
         trackerFailed = false
         updateSpeakerFocusStatus()
@@ -581,7 +626,7 @@ public final class LiveSession: LiveSessionControlling {
     }
 
     private func handleFrames(_ frames: SpeakerFrames, generation: Int) async {
-        guard trackerActive, !isDiscarded else { return }
+        guard generation == trackerGeneration, !isDiscarded else { return }
         let output = await pipeline.addFrames(frames)
         activeSlot = output.activeSlot
         await handlePipelineOutput(output)
@@ -589,36 +634,38 @@ public final class LiveSession: LiveSessionControlling {
     }
 
     private func handleTrackerFailure(generation: Int) {
-        guard !isDiscarded, !isFinishing, !trackerThermalSuspended else { return }
+        guard !isDiscarded, !isFinishing, generation == trackerGeneration else { return }
         trackerActive = false
         trackerFailed = true
+        trackerThermalSuspended = false
         Task { _ = await self.box.setTracker(nil) }
         updateSpeakerFocusStatus()
     }
 
-    private func suspendTracker() async {
+    /// Stops feeding the tracker but keeps it. A new tracker would number the
+    /// voices again, and the person in focus could become someone else.
+    private func suspendTracker() {
         guard trackerActive else { return }
         trackerThermalSuspended = true
         trackerActive = false
-        if let tracker = await box.tracker {
-            Task.detached(priority: .utility) { try? await tracker.finish() }
-        }
-        _ = await box.setTracker(nil)
-        trackerEventTask?.cancel()
-        trackerEventTask = nil
         updateSpeakerFocusStatus()
     }
 
-    private func resumeTracker() async {
+    private func resumeTracker() {
         guard trackerThermalSuspended, !isDiscarded, !isFinishing else { return }
         trackerThermalSuspended = false
-        await startTracker()
+        trackerActive = true
+        updateSpeakerFocusStatus()
     }
 
     private func suspendSpeech() async {
         guard case .live = speechState else { return }
         speechThermalSuspended = true
         speechGeneration = -1
+        if let engine = await box.engine {
+            // Frees the model. Its late words are ignored: the gap covers them.
+            Task.detached(priority: .utility) { try? await engine.finish() }
+        }
         _ = await box.setEngine(nil)
         speechEventTask?.cancel()
         speechEventTask = nil
@@ -669,10 +716,10 @@ public final class LiveSession: LiveSessionControlling {
         switch state {
         case .serious:
             thermalClearReadings = 0
-            if trackerActive { await suspendTracker() }
+            suspendTracker()
         case .critical:
             thermalClearReadings = 0
-            if trackerActive { await suspendTracker() }
+            suspendTracker()
             await suspendSpeech()
         default:
             // Hysteresis: two consecutive cooler readings before resuming.
@@ -681,7 +728,7 @@ public final class LiveSession: LiveSessionControlling {
                 if thermalClearReadings >= 2 {
                     thermalClearReadings = 0
                     if speechThermalSuspended { await resumeSpeech() }
-                    if trackerThermalSuspended { await resumeTracker() }
+                    resumeTracker()
                 }
             }
         }
@@ -697,7 +744,13 @@ public final class LiveSession: LiveSessionControlling {
             for await event in stream {
                 guard let self, !self.isDiscarded else { break }
                 switch event {
-                case .notes(let newNotes): self.notes = newNotes
+                case .notes(let newNotes):
+                    self.notes = newNotes
+                    // Live notes must survive a crash or a final pass that
+                    // cannot run yet (no network, no key).
+                    if newNotes.revision > 0 {
+                        try? await self.deps.store.save(newNotes, for: sessionID)
+                    }
                 case .status(let newStatus): self.notesStatus = newStatus
                 }
             }
@@ -766,6 +819,9 @@ public final class LiveSession: LiveSessionControlling {
         pendingRelabels.removeAll()
         lastRelabelFlush = deps.clock.now()
         for segment in batch { await enqueueWrite(segment) }
+        // Focused notes need to know who spoke; the newer version replaces
+        // the one sent when the words first settled.
+        _ = await notesQueue.enqueue(batch)
     }
 
     // MARK: Segment handling
@@ -890,23 +946,42 @@ public final class LiveSession: LiveSessionControlling {
 
     // MARK: Gaps + recovery
 
+    private func openGapAfterLastWord() {
+        openGap(at: lastSettledEnd)
+    }
+
     private func openGap(at start: TimeInterval) {
         if recovery.gaps.contains(where: { !$0.filled && $0.end == nil }) { return }
         recovery.gaps.append(SessionRecovery.Gap(start: max(0, start)))
     }
 
-    private func closeOpenGap(atOrBefore time: TimeInterval) {
+    private func closeOpenGap(at time: TimeInterval) {
         for index in recovery.gaps.indices where !recovery.gaps[index].filled && recovery.gaps[index].end == nil {
-            if time > recovery.gaps[index].start {
-                recovery.gaps[index].end = time
-            }
+            recovery.gaps[index].end = max(time, recovery.gaps[index].start)
+        }
+        recovery.gaps.removeAll { gap in
+            guard let end = gap.end, !gap.filled else { return false }
+            return end - gap.start < 0.05
+        }
+    }
+
+    /// Audio the speech engine never received. It is ahead of the words still
+    /// being transcribed, so it gets its own closed gap.
+    private func recordDroppedAudio(from start: TimeInterval, to end: TimeInterval) {
+        guard recovery.openGapStart == nil else { return }
+        let margin = 0.5
+        if let last = recovery.gaps.indices.last, !recovery.gaps[last].filled,
+           let lastEnd = recovery.gaps[last].end, start <= lastEnd + 2 {
+            recovery.gaps[last].end = max(lastEnd, end + margin)
+        } else {
+            recovery.gaps.append(SessionRecovery.Gap(start: max(0, start - margin), end: end + margin))
         }
     }
 
     private func persistRecovery() {
         recovery.lastSettledEnd = lastSettledEnd
         recovery.duration = max(recovery.duration, elapsed)
-        recovery.transcriptComplete = !recovery.gaps.contains(where: { !$0.filled })
+        recovery.transcriptComplete = captureDrained && !recovery.gaps.contains(where: { !$0.filled })
         try? SessionRecoveryStore.save(recovery, in: deps.sessionDirectory(meta.id))
         lastRecoverySave = deps.clock.now()
     }
@@ -916,21 +991,24 @@ public final class LiveSession: LiveSessionControlling {
     private func saveMetaSoon() {
         let snapshot = meta
         let store = deps.store
-        metaSaveTask?.cancel()
-        metaSaveTask = Task { try? await store.save(snapshot) }
+        let previous = metaSaveTask
+        metaSaveTask = Task {
+            await previous?.value
+            try? await store.save(snapshot)
+        }
     }
 
     // MARK: Focus, rename, voices
 
     public func focus(on slot: Int?) {
-        guard !isDiscarded else { return }
+        guard !isDiscarded, !isFinished else { return }
         meta.focusedSlot = slot
         updateSpeakerFocusStatus()
         saveMetaSoon()
     }
 
     public func rename(slot: Int, to name: String) {
-        guard !isDiscarded else { return }
+        guard !isDiscarded, !isFinished else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let index = meta.speakers.firstIndex(where: { $0.slot == slot }) {
             meta.speakers[index].name = trimmed.isEmpty ? nil : trimmed
@@ -945,7 +1023,7 @@ public final class LiveSession: LiveSessionControlling {
         guard let current = suggestion else { return }
         askedSlots.insert(current.slot)
         suggestion = nil
-        guard accept, !isDiscarded else { return }
+        guard accept, !isDiscarded, !isFinished else { return }
         if let index = meta.speakers.firstIndex(where: { $0.slot == current.slot }) {
             meta.speakers[index].voiceID = current.voice.id
             if meta.speakers[index].name == nil { meta.speakers[index].name = current.voice.name }
@@ -987,15 +1065,24 @@ public final class LiveSession: LiveSessionControlling {
 
     private func maybeSuggestVoice() {
         guard deps.voiceMatching != nil, suggestion == nil, !voiceEmbeddingInFlight, !isDiscarded else { return }
-        guard let slot = cleanSecondsBySlot.filter({ $0.value >= 3 }).keys.sorted().first(where: { candidate in
+        let candidates = cleanSecondsBySlot.filter { $0.value >= 3 }.keys.sorted().filter { candidate in
             !askedSlots.contains(candidate)
                 && !attemptedSlots.contains(candidate)
-                && !(meta.speakers.first(where: { $0.slot == candidate })?.voiceID != nil)
-        }) else { return }
-        attemptedSlots.insert(slot)
-        let samples = cleanSamples(forSlot: slot)
+                && meta.speakers.first(where: { $0.slot == candidate })?.voiceID == nil
+        }
+        // Someone with short answers spread over minutes does not have 3 s in
+        // the buffer yet. They are tried again when they speak longer.
         let needed = AudioChunk.sampleRate * 3
-        guard samples.count >= needed, let matching = deps.voiceMatching else { return }
+        var found: (slot: Int, samples: [Float])?
+        for candidate in candidates {
+            let samples = cleanSamples(forSlot: candidate)
+            if samples.count >= needed {
+                found = (candidate, samples)
+                break
+            }
+        }
+        guard let (slot, samples) = found, let matching = deps.voiceMatching else { return }
+        attemptedSlots.insert(slot)
         voiceEmbeddingInFlight = true
         let store = deps.store
         voiceTask = Task { [weak self] in
@@ -1052,31 +1139,56 @@ public final class LiveSession: LiveSessionControlling {
         restartTask?.cancel()
         voiceTask?.cancel()
 
+        // Order matters: all captured audio reaches the queues, then the
+        // engines, and only then are the engines asked for their last words.
+        // Each wait has a limit; what misses it is filled from the safety audio.
         await capture?.stop()
+        if let task = captureTask, await !completes(within: 5, { await task.value }) {
+            openGap(at: lastSettledEnd)
+        }
         captureTask?.cancel()
-        await captureTask?.value
         captureTask = nil
 
+        await speechQueue.close()
+        await trackerQueue.close()
         if let engine = await box.engine {
-            try? await engine.finish()
+            let feed = speechFeedTask
+            let events = speechEventTask
+            let drained = await completes(within: 30) {
+                await feed?.value
+                var lostWords = false
+                do { try await engine.finish() } catch { lostWords = true }
+                await events?.value
+                if lostWords { await self.openGapAfterLastWord() }
+            }
+            if !drained { openGap(at: lastSettledEnd) }
+        } else {
+            // Still loading, failed, or stopped for heat.
+            if case .idle = speechState { openGap(at: lastSettledEnd) }
+            await box.markReady()
         }
-        await speechEventTask?.value
+        speechGeneration = -1
+        speechFeedTask?.cancel()
+        speechEventTask?.cancel()
+        speechFeedTask = nil
         speechEventTask = nil
         _ = await box.setEngine(nil)
 
         if let tracker = await box.tracker {
-            try? await tracker.finish()
+            let feed = trackerFeedTask
+            let events = trackerEventTask
+            _ = await completes(within: 10) {
+                await feed?.value
+                try? await tracker.finish()
+                await events?.value
+            }
         }
-        await trackerEventTask?.value
+        trackerGeneration = -1
+        trackerFeedTask?.cancel()
+        trackerEventTask?.cancel()
+        trackerFeedTask = nil
         trackerEventTask = nil
         _ = await box.setTracker(nil)
-
-        speechFeedTask?.cancel()
-        trackerFeedTask?.cancel()
-        await speechFeedTask?.value
-        await trackerFeedTask?.value
-        speechFeedTask = nil
-        trackerFeedTask = nil
 
         let final = await pipeline.flushFinal()
         await handlePipelineOutput(final)
@@ -1103,9 +1215,13 @@ public final class LiveSession: LiveSessionControlling {
             meta.duration = elapsed
         }
         meta.phase = .needsNotes
-        closeOpenGap(atOrBefore: meta.duration)
+        closeOpenGap(at: meta.duration)
+        captureDrained = true
+        await metaSaveTask?.value
+        guard !isDiscarded else { return }
         persistRecovery()
         try? await deps.store.save(meta)
+        await writerQueue.close()
 
         tickerTask?.cancel()
         thermalTask?.cancel()
@@ -1163,5 +1279,6 @@ public final class LiveSession: LiveSessionControlling {
         await metaSaveTask?.value
 
         try? await deps.store.delete(meta.id)
+        onDiscarded?(meta.id)
     }
 }

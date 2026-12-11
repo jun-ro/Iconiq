@@ -310,6 +310,98 @@ final class LiveSessionTests: XCTestCase {
         await live.finish()
     }
 
+    func testFinishTranscribesAudioStillInTheQueue() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        let engine = world.engines.at(0)
+        await engine.echoChunks()
+        for index in 0..<100 { world.captures.at(0).emitChunk(start: Double(index) * 0.1) }
+        await live.finish()
+
+        let fed = await engine.fedChunkCount
+        let late = await engine.fedAfterFinish
+        XCTAssertEqual(fed, 100)
+        XCTAssertEqual(late, 0)
+        let transcript = try await world.store.transcript(meta.id)
+        XCTAssertEqual(transcript.flatMap(\.words).count, 100)
+        let recovery = SessionRecoveryStore.load(from: world.deps.sessionDirectory(meta.id))
+        XCTAssertTrue(recovery.transcriptComplete)
+        XCTAssertTrue(recovery.gaps.isEmpty, "\(recovery.gaps)")
+    }
+
+    func testAudioRecordedWhileTheModelLoadsIsTranscribed() async throws {
+        let world = World()
+        let engine = FakeEngine(id: .nemotron)
+        await engine.closePrepareGate()
+        await engine.echoChunks()
+        world.engines.firstEngine = engine
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        let starting = Task { try await live.start() }
+        await waitUntil("recording before the model is ready") { live.status == .recording }
+        for index in 0..<20 { world.captures.at(0).emitChunk(start: Double(index) * 0.1) }
+        await waitUntil("audio captured") { live.elapsed > 1.9 }
+        await engine.releasePrepareGate()
+        try await starting.value
+        await live.finish()
+        let transcript = try await world.store.transcript(meta.id)
+        XCTAssertEqual(transcript.flatMap(\.words).count, 20)
+    }
+
+    func testRecoveryIsIncompleteWhileRecording() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        let during = SessionRecoveryStore.load(from: world.deps.sessionDirectory(meta.id))
+        XCTAssertFalse(during.transcriptComplete, "a crash now must lead to a check of the audio")
+        await live.finish()
+        let after = SessionRecoveryStore.load(from: world.deps.sessionDirectory(meta.id))
+        XCTAssertTrue(after.transcriptComplete)
+    }
+
+    func testLiveNotesAreSavedAndHearAboutSpeakers() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        await waitUntil("notes started") { await world.notes.hasStarted }
+        await world.notes.emit(.notes(LectureNotes(title: "Draft", revision: 1)))
+        await waitUntil("live notes on disk") {
+            (try? await world.store.notes(meta.id))?.title == "Draft"
+        }
+
+        // Words settle first; who said them is known a little later.
+        await world.engines.at(0).emitWords([word("Hello", 0, 1), word("class.", 1, 2)])
+        await waitUntil("segment") { live.segments.count == 1 }
+        var probabilities: [Float] = []
+        for _ in 0..<400 { probabilities.append(contentsOf: [0.9, 0.1]) }
+        await world.trackers.at(0).emitFrames(SpeakerFrames(firstFrame: 0, slotCount: 2, probabilities: probabilities))
+        await waitUntil("notes hear the speaker") { await world.notes.latestSpeaker[0] == .slot(0) }
+        await live.finish()
+    }
+
+    func testCoolingDownKeepsTheSameSpeakerTracker() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        world.thermal.send(.serious)
+        await waitUntil("suspended") { live.speakerFocus == .suspended }
+        world.thermal.send(.fair)
+        world.thermal.send(.fair)
+        await waitUntil("resumed") { live.speakerFocus == .listening }
+        XCTAssertEqual(world.trackers.count, 1, "a new tracker would number the voices again")
+        await live.finish()
+    }
+
     func testDiscardStopsEverythingAndFolderStaysGone() async throws {
         let world = World()
         let meta = SessionMeta(title: "Lecture", engine: .nemotron)

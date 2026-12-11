@@ -34,9 +34,11 @@ public final class AppController: AppControlling {
     public let llm: any LLMCompleting
     public let sync: any SyncManaging
 
+    @ObservationIgnored private var isStarting = false
     let deps: AppDependencies
     let finisher: SessionFinisher
     private var detailCache: [UUID: SessionDetail] = [:]
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
 
     public init(deps: AppDependencies, finisher: SessionFinisher? = nil) {
         self.deps = deps
@@ -56,14 +58,23 @@ public final class AppController: AppControlling {
 
     // MARK: - Sessions
 
+    /// Shows the saved sessions at once, then continues unfinished ones in the
+    /// background. That can take minutes, so nothing waits for it.
     public func refresh() async {
-        isLoading = true
+        await reloadSessions()
+        guard recoveryTask == nil else { return }
+        recoveryTask = Task { [weak self] in
+            await self?.finisher.recoverAtLaunch()
+            guard let self else { return }
+            self.recoveryTask = nil
+            await self.reloadSessions()
+        }
+    }
+
+    private func reloadSessions() async {
+        isLoading = sessions.isEmpty
         defer { isLoading = false }
         do {
-            // Never let launch recovery touch the session recording right now.
-            if live == nil {
-                await finisher.recoverAtLaunch()
-            }
             sessions = try await deps.store.list()
             loadError = nil
         } catch {
@@ -73,7 +84,7 @@ public final class AppController: AppControlling {
     }
 
     public func startSession() async throws {
-        guard live == nil else { throw CoordinatorError.sessionAlreadyLive }
+        guard live == nil, !isStarting else { throw CoordinatorError.sessionAlreadyLive }
         let now = deps.clock.now()
         let meta = SessionMeta(
             title: Self.dateTitle(now),
@@ -81,7 +92,16 @@ public final class AppController: AppControlling {
             phase: .recording,
             engine: preferredEngine
         )
-        try await deps.store.save(meta)
+        isStarting = true
+        defer { isStarting = false }
+        // Before the first save: on disk this looks like a crashed session.
+        await finisher.beginRecording(meta.id)
+        do {
+            try await deps.store.save(meta)
+        } catch {
+            await finisher.endRecording(meta.id)
+            throw error
+        }
         try? SessionRecoveryStore.save(SessionRecovery(), in: deps.sessionDirectory(meta.id))
 
         let session = LiveSession(
@@ -93,10 +113,19 @@ public final class AppController: AppControlling {
         session.onFinished = { [weak self] id in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.live = nil
+                await self.finisher.endRecording(id)
+                await self.reloadSessions()
+                if self.live?.meta.id == id { self.live = nil }
                 await self.finisher.continueSession(id)
-                self.sessions = (try? await self.deps.store.list()) ?? self.sessions
-                await self.updateSyncedSessions()
+                await self.reloadSessions()
+            }
+        }
+        session.onDiscarded = { [weak self] id in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.live?.meta.id == id { self.live = nil }
+                await self.finisher.endRecording(id)
+                await self.reloadSessions()
             }
         }
         live = session
@@ -104,8 +133,8 @@ public final class AppController: AppControlling {
             try await session.start()
         } catch {
             live = nil
-            await finisher.cancel(meta.id)
             try? await deps.store.delete(meta.id)
+            await finisher.endRecording(meta.id)
             throw error
         }
         sessions = (try? await deps.store.list()) ?? sessions
@@ -130,6 +159,7 @@ public final class AppController: AppControlling {
         await finisher.cancel(id)
         detailCache[id] = nil
         try? await deps.store.delete(id)
+        await finisher.endRecording(id)
         sessions.removeAll { $0.id == id }
         syncedSessions.remove(id)
     }
