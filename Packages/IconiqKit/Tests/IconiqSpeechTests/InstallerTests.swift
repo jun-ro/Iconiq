@@ -133,6 +133,34 @@ final class InstallerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("plain.txt").path))
     }
 
+    func testCancelledSelfTestKeepsTheDownload() async {
+        let spec = FluidModelSpec(
+            model: .nemotronSpeech, root: root,
+            requiredPaths: ["bundle.mlmodelc", "plain.txt"],
+            plans: [.tree(prefix: "repo") { $0.replacingOccurrences(of: "repo/", with: "") }],
+            version: "v1", failureMessage: "no",
+            selfTest: { throw CancellationError() })
+        let installer = FluidAudioModelInstaller(spec: spec, downloader: FakeDownloader(files: fakeFiles()), defaults: defaults)
+        do {
+            try await installer.install(allowCellular: true) { _ in }
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(installer.hasVerifiedFiles())
+        let installed = await installer.isInstalled()
+        XCTAssertFalse(installed)
+    }
+
+    func testFilesWithoutCompletionMarkerAreNotInstalled() throws {
+        let installer = FluidAudioModelInstaller(spec: makeSpec(probe: ProbeCounter()), downloader: FakeDownloader(files: []), defaults: defaults)
+        let bundle = root.appendingPathComponent("bundle.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: bundle.appendingPathComponent("coremldata.bin"))
+        try Data("y".utf8).write(to: root.appendingPathComponent("plain.txt"))
+        XCTAssertFalse(installer.hasVerifiedFiles())
+    }
+
     func testVerifier() throws {
         let bundle = root.appendingPathComponent("bundle.mlmodelc", isDirectory: true)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
@@ -198,6 +226,28 @@ final class StubURLProtocol: URLProtocol {
 }
 
 final class HuggingFaceDownloaderTests: XCTestCase {
+    func testFailedDownloadKeepsFinishedFiles() async throws {
+        let rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        StubURLProtocol.routes = ["/Test/repo/resolve/main/first.bin": (Data("abcd".utf8), 200)]
+        defer { StubURLProtocol.routes = [:] }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        let downloader = HuggingFaceDownloader(session: URLSession(configuration: configuration))
+        let files = ["first.bin", "second.bin"].map {
+            RemoteModelFile(repo: "Test/repo", remotePath: $0, localPath: $0, size: 4)
+        }
+        do {
+            try await downloader.download(files: files, into: rootURL, allowCellular: false) { _ in }
+            XCTFail("expected HTTP 404")
+        } catch {
+            XCTAssertEqual(error as? ModelDownloadError, .http(404))
+        }
+        XCTAssertEqual(try Data(contentsOf: rootURL.appendingPathComponent("first.bin")), Data("abcd".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("second.bin").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("second.bin.partial").path))
+    }
+
     func testListAndDownloadWithStubbedSession() async throws {
         var rootURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: rootURL) }

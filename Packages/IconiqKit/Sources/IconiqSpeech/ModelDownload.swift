@@ -175,7 +175,6 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
         let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
         var completedBytes: Int64 = 0
         var lastEmitted: Double = 0
-        var createdFiles: [URL] = []
 
         func emit(currentBytes: Int64) {
             let fraction: Double
@@ -205,7 +204,6 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
                     try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                     if !FileManager.default.fileExists(atPath: destination.path) {
                         FileManager.default.createFile(atPath: destination.path, contents: Data())
-                        createdFiles.append(destination)
                     }
                     emit(currentBytes: 0)
                     continue
@@ -213,8 +211,6 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
 
                 let url = downloadURL(repoPath: file.repo, remotePath: file.remotePath)
                 let partial = destination.appendingPathExtension("partial")
-                let fileIndexCompleted = completedBytes
-                _ = fileIndexCompleted
                 try await downloadFile(url: url, configuration: sessionConfiguration, partial: partial) { written in
                     emit(currentBytes: written)
                 }
@@ -229,18 +225,17 @@ public final class HuggingFaceDownloader: ModelDownloading, @unchecked Sendable 
                     try FileManager.default.removeItem(at: destination)
                 }
                 try FileManager.default.moveItem(at: partial, to: destination)
-                createdFiles.append(destination)
                 completedBytes += max(0, file.size)
                 emit(currentBytes: 0)
             }
         } catch {
-            // Leave no half-installed model: remove the partials and every
-            // destination this run created. Files that were already correct
-            // before the run are untouched.
-            for url in createdFiles { try? FileManager.default.removeItem(at: url) }
+            // Finished files stay, so a lost connection at 90 % does not
+            // restart a 600 MB download. The installer writes its marker only
+            // after the last file, so a partial set never counts as installed.
             for file in files {
                 try? FileManager.default.removeItem(at: root.appendingPathComponent(file.localPath).appendingPathExtension("partial"))
             }
+            if Task.isCancelled { throw CancellationError() }
             throw error
         }
         progress(1)
@@ -316,6 +311,11 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            // An error page is not a model file.
+            resume(with: .failure(ModelDownloadError.http(http.statusCode)))
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: partial.path) {

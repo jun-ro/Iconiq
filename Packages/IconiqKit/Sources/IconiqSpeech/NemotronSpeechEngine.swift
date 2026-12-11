@@ -68,6 +68,7 @@ public actor NemotronSpeechEngine: SpeechEngine {
     private var started = false
     private var finished = false
     private var prepared = false
+    private var quietSeconds: TimeInterval = 0
 
     public init(modelsBaseDirectory: URL = ModelsDirectory.default, config: RolloverConfig = RolloverConfig()) {
         self.modelsBaseDirectory = modelsBaseDirectory
@@ -101,8 +102,8 @@ public actor NemotronSpeechEngine: SpeechEngine {
         do {
             // Loading runs FluidAudio's encoder probe, so a successful
             // load is a real device test (relevant on A16). Failures
-            // surface as `.modelFailed` so the app can fall back to
-            // surface cleanly; recording continues into the safety file.
+            // surface as `.modelFailed`; recording continues into the
+            // safety file.
             // (Apple speech is a manual choice only, never automatic.)
             backend = try await makeBackend()
         } catch is CancellationError {
@@ -117,9 +118,8 @@ public actor NemotronSpeechEngine: SpeechEngine {
     }
 
     public func start(locale: Locale) async throws -> AsyncThrowingStream<SpeechEvent, Error> {
-        guard locale.language.languageCode?.identifier.lowercased() == "en" else {
-            throw SpeechError.languageUnsupported
-        }
+        // The model knows English only. The phone's language says nothing
+        // about the language of the lecture, so `locale` is not checked.
         if !prepared { try await prepare() }
         guard let backend else { throw SpeechError.engineUnavailable }
         guard !started else { throw SpeechError.engineUnavailable }
@@ -132,6 +132,7 @@ public actor NemotronSpeechEngine: SpeechEngine {
         }
         started = true
         finished = false
+        quietSeconds = 0
 
         // Unbounded on purpose: settled words must never be dropped by a
         // buffering policy. Feed pacing bounds growth in practice.
@@ -143,6 +144,11 @@ public actor NemotronSpeechEngine: SpeechEngine {
 
     public func feed(_ chunk: AudioChunk) async throws {
         guard started, !finished, let backend else { throw SpeechError.engineUnavailable }
+        if controller.segmentSeconds > 0,
+           chunk.startTime - controller.absoluteElapsedSeconds > 0.1 {
+            try await rollover(backend: backend)
+        }
+        controller.alignSegmentStart(to: chunk.startTime)
         do {
             try await backend.process(samples: chunk.samples)
         } catch {
@@ -158,7 +164,7 @@ public actor NemotronSpeechEngine: SpeechEngine {
             fail(with: error)
             throw SpeechErrorMapping.map(error)
         }
-        let isPause = AudioMath.isQuiet(chunk.samples, threshold: config.quietThreshold)
+        let isPause = pauseDetected(in: chunk, liveWords: live)
         let update = controller.update(liveWords: live, isPause: isPause)
         emit(update)
 
@@ -193,6 +199,19 @@ public actor NemotronSpeechEngine: SpeechEngine {
     }
 
     // MARK: - Rollover
+
+    /// A single quiet chunk can be the inside of a word, so quiet must last.
+    /// In a noisy room it never gets quiet; there, no new words for a while
+    /// means a pause.
+    private func pauseDetected(in chunk: AudioChunk, liveWords: [SegmentWord]) -> Bool {
+        if AudioMath.isQuiet(chunk.samples, threshold: config.quietThreshold) {
+            quietSeconds += chunk.duration
+        } else {
+            quietSeconds = 0
+        }
+        let sinceLastWord = controller.segmentSeconds - (liveWords.last?.end ?? 0)
+        return quietSeconds >= 0.3 || sinceLastWord > 1.5
+    }
 
     private func rollover(backend: any NemotronSegmentBackend) async throws {
         do {

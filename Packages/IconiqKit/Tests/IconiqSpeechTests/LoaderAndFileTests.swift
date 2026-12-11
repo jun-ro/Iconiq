@@ -100,12 +100,33 @@ final class SafetyAudioWriterTests: XCTestCase {
     }
 }
 
+extension SafetyAudioWriterTests {
+    func testCAFIsReadableWithoutClosing() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = SafetyAudioWriter(url: url)
+        for _ in 0..<20 { writer.write(samples: [Float](repeating: 0.25, count: 1600), startSample: 0) }
+        // No close: the app was killed here.
+        let file = try AVAudioFile(forReading: url)
+        XCTAssertEqual(file.length, 32_000)
+        XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 32_000))
+        try file.read(into: buffer)
+        XCTAssertEqual(try XCTUnwrap(buffer.floatChannelData)[0][31_999], 0.25, accuracy: 0.001)
+
+        writer.write(samples: [Float](repeating: 0.25, count: 1600), startSample: 0)
+        writer.close()
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 33_600)
+    }
+}
+
 // MARK: - FileTranscriber with a scripted engine
 
 actor ScriptedEngine: SpeechEngine {
     let id: SpeechEngineID = .nemotron
     private var continuation: AsyncThrowingStream<SpeechEvent, Error>.Continuation?
     private(set) var fedChunks = 0
+    private(set) var fedSamples = 0
     private(set) var prepared = false
 
     func prepare() async throws { prepared = true }
@@ -118,6 +139,7 @@ actor ScriptedEngine: SpeechEngine {
 
     func feed(_ chunk: AudioChunk) async throws {
         fedChunks += 1
+        fedSamples += chunk.samples.count
     }
 
     func finish() async throws {
@@ -166,6 +188,15 @@ final class FileTranscriberTests: XCTestCase {
         XCTAssertGreaterThan(fed, 0)
     }
 
+    func testStopsAtEndTime() async throws {
+        let url = try makeAudioFile(seconds: 20)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = ScriptedEngine()
+        _ = try await FileTranscriber(engine: engine).transcribe(fileURL: url, startTime: 5, endTime: 8)
+        let fed = await engine.fedSamples
+        XCTAssertEqual(Double(fed) / 16_000, 3, accuracy: 0.05)
+    }
+
     func testMissingFileThrows() async {
         let transcriber = FileTranscriber(engine: ScriptedEngine())
         do {
@@ -173,6 +204,7 @@ final class FileTranscriberTests: XCTestCase {
             XCTFail("expected error")
         } catch {
             XCTAssertTrue(error is SpeechError)
+            XCTAssertNotEqual(error as? SpeechError, .modelMissing)
         }
     }
 }

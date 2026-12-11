@@ -58,9 +58,10 @@ public enum SpeechErrorMapping {
                 return .modelFailed("Speech language is not supported by this engine")
             }
         }
-        let mapped = map(error)
-        if mapped == .modelMissing { return .modelMissing }
-        return .modelFailed(mapped.localizedFailureText)
+        // Callers check the files first. A model that is there but does not
+        // load must not be reported as "not downloaded".
+        if case .modelFailed(let message) = map(error) { return .modelFailed(message) }
+        return .modelFailed(error.localizedDescription)
     }
 }
 

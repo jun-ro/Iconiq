@@ -26,9 +26,10 @@ struct FluidModelSpec {
     /// FluidAudio checks before trusting a cache.
     var markerName: String?
     var markerContents: String?
-    /// Identity of the model build. Together with the OS version it keys
-    /// the remembered self-test pass, so a passed test is not repeated at
-    /// every launch but is re-run after a model or OS change.
+    /// Identity of the model build. It keys the remembered self-test pass, so
+    /// a passed test is not repeated at every launch but is re-run after a
+    /// model change. An iOS update does not reset it: that would make a
+    /// downloaded model look missing.
     var version: String
     /// Short message used when the on-device load/self-test fails.
     var failureMessage: String
@@ -55,7 +56,9 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
 
     /// Files on disk verify (ignores the remembered self-test pass).
     func hasVerifiedFiles() -> Bool {
-        guard ModelFileVerifier.isInstalled(at: spec.root, requiredPaths: spec.requiredPaths) else { return false }
+        guard FileManager.default.fileExists(atPath: completionMarker.path),
+              ModelFileVerifier.isInstalled(at: spec.root, requiredPaths: spec.requiredPaths)
+        else { return false }
         if let markerName = spec.markerName, let expected = spec.markerContents {
             let url = spec.root.appendingPathComponent(markerName)
             guard let text = try? String(contentsOf: url, encoding: .utf8),
@@ -65,10 +68,14 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
         return true
     }
 
-    /// Remembered pass for this exact model version + OS version.
-    var selfTestPassKey: String {
-        "\(spec.version)|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+    /// Written after the last file. The required paths alone cannot show that
+    /// every file inside a model bundle arrived.
+    private var completionMarker: URL {
+        spec.root.appendingPathComponent(".iconiq-complete-\(spec.version)")
     }
+
+    /// Remembered pass for this exact model version.
+    var selfTestPassKey: String { spec.version }
 
     var hasPassedSelfTest: Bool {
         defaults.string(forKey: storageKey) == selfTestPassKey
@@ -122,6 +129,8 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
             try FileManager.default.createDirectory(at: spec.root, withIntermediateDirectories: true)
             try Data(contents.utf8).write(to: spec.root.appendingPathComponent(markerName), options: .atomic)
         }
+        try FileManager.default.createDirectory(at: spec.root, withIntermediateDirectories: true)
+        try Data().write(to: completionMarker, options: .atomic)
 
         guard hasVerifiedFiles() else {
             throw SpeechError.modelFailed("Downloaded model failed verification and was not installed")
@@ -130,12 +139,14 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
         // Load-once self-test (reference device is an iPhone 14 Pro / A16,
         // where some FluidAudio int8 encoders cannot load at all). The
         // loaded model is released inside the test; nothing is retained.
-        // A pass is remembered per model + OS version so launches do not
-        // repeat it. On failure the files are removed and a short, clear
-        // error is thrown, so the app keeps using Apple speech.
+        // A pass is remembered per model version so launches do not repeat
+        // it. On failure the files are removed and a short error is thrown.
         if !hasPassedSelfTest {
             do {
                 try await spec.selfTest()
+            } catch is CancellationError {
+                // Keep the download; the next install only repeats the test.
+                throw CancellationError()
             } catch {
                 defaults.removeObject(forKey: storageKey)
                 try? await remove()
@@ -149,6 +160,7 @@ final class FluidAudioModelInstaller: ModelInstalling, @unchecked Sendable {
 
     func remove() async throws {
         defaults.removeObject(forKey: storageKey)
+        try? FileManager.default.removeItem(at: completionMarker)
         let paths = spec.removePaths.isEmpty ? [""] : spec.removePaths
         for path in paths {
             let url = path.isEmpty ? spec.root : spec.root.appendingPathComponent(path)
@@ -181,7 +193,9 @@ enum FluidModelSelfTest {
         // `.cpuAndNeuralEngine` first with a time limit, then `.cpuOnly`;
         // `loadModels(from:)` itself probes the int8 encoder with non-zero
         // input and throws if it cannot instantiate on this chip.
-        let (manager, _) = try await NemotronLoader.loadManager(directory: root)
+        // The first Neural Engine load on a phone can take minutes, because
+        // iOS prepares the model for the chip. Later loads are fast.
+        let (manager, _) = try await NemotronLoader.loadManager(directory: root, timeout: 240)
         guard let silence = PCMBufferFactory.makeBuffer(samples: [Float](repeating: 0, count: 16_000)) else {
             await manager.cleanup()
             throw SpeechError.modelFailed("Nemotron self-test failed")

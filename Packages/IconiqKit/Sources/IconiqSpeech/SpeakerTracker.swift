@@ -3,9 +3,10 @@ import Foundation
 import IconiqCore
 
 /// Bounded FIFO of 16 kHz samples with an absolute start sample. Gaps in
-/// the incoming timeline are silence-padded so frame numbers stay aligned;
-/// overlaps are trimmed. Dropping from the front advances the start sample
-/// by whole 10 ms frames only.
+/// the incoming timeline up to one second are silence-padded so frame
+/// numbers stay aligned; longer ones are skipped and reported, because
+/// minutes of silence would only cost work. Overlaps are trimmed. Dropping
+/// from the front advances the start sample by whole 10 ms frames only.
 public struct SampleQueue: Equatable, Sendable {
     public private(set) var samples: [Float] = []
     public private(set) var startSample: Int64 = 0
@@ -16,19 +17,25 @@ public struct SampleQueue: Equatable, Sendable {
     public var count: Int { samples.count }
     public var endSample: Int64 { startSample + Int64(samples.count) }
 
-    public mutating func append(chunk: AudioChunk) {
+    /// Returns the samples skipped between the audio held so far and this
+    /// chunk (from session start for the first chunk). Whole 10 ms frames.
+    @discardableResult
+    public mutating func append(chunk: AudioChunk) -> Int64 {
+        var skipped: Int64 = 0
         if !hasPosition {
             startSample = chunk.startSample
             hasPosition = true
-        }
-        if chunk.startSample > endSample {
-            let gap = Int(min(Int64(160_000), chunk.startSample - endSample))
-            samples.append(contentsOf: repeatElement(0, count: gap))
-            // Any remaining gap is still silence for timeline purposes; if
-            // it was huge the audio timeline jumped (route change), and
-            // padding further only wastes memory. Advance the clock.
-            if chunk.startSample > endSample {
-                startSample = chunk.startSample - Int64(samples.count)
+            skipped = chunk.startSample - chunk.startSample % 160
+        } else if chunk.startSample > endSample {
+            let gap = chunk.startSample - endSample
+            if gap <= Int64(AudioChunk.sampleRate) {
+                samples.append(contentsOf: repeatElement(0, count: Int(gap)))
+            } else {
+                samples.append(contentsOf: repeatElement(0, count: Int(gap % 160)))
+                skipped = gap - gap % 160
+                // The held audio keeps its place in the queue. Only the end,
+                // which the next chunk is compared with, moves.
+                startSample += skipped
             }
         }
         // Trim any part of the chunk that overlaps samples already held.
@@ -36,6 +43,7 @@ public struct SampleQueue: Equatable, Sendable {
         let overlapEnd = min(chunkEnd, endSample)
         let skip = Int(max(0, min(Int64(chunk.samples.count), overlapEnd - chunk.startSample)))
         samples.append(contentsOf: chunk.samples.dropFirst(skip))
+        return skipped
     }
 
     /// Drops oldest samples beyond `maximum`, rounded down to whole
@@ -67,27 +75,32 @@ public struct SampleQueue: Equatable, Sendable {
 /// index from which they are missing; a frame's absolute index is its fed
 /// index plus every drop recorded at or before it.
 public struct FrameRebaser: Sendable {
-    public private(set) var droppedFrames: Int = 0
-    private var breakpoints: [(fedIndex: Int, offset: Int)] = [(fedIndex: 0, offset: 0)]
+    private var drops: [(fedIndex: Int, frames: Int)] = []
+
+    public var droppedFrames: Int { drops.reduce(0) { $0 + $1.frames } }
 
     public init() {}
 
+    /// `fedIndex` is the position, in audio given to the diarizer, of the first
+    /// frame after the missing ones.
     public mutating func recordDrop(frames: Int, atFedIndex fedIndex: Int) {
         guard frames > 0 else { return }
-        droppedFrames += frames
-        if let last = breakpoints.last, last.fedIndex == fedIndex {
-            breakpoints[breakpoints.count - 1] = (fedIndex: fedIndex, offset: droppedFrames)
-            return
+        drops.append((fedIndex: fedIndex, frames: frames))
+        drops.sort { $0.fedIndex < $1.fedIndex }
+    }
+
+    /// Audio still waiting was thrown away. Everything behind it, including a
+    /// skip recorded there, now reaches the diarizer that much earlier.
+    public mutating func recordQueueDrop(frames: Int, atFedIndex fedIndex: Int) {
+        guard frames > 0 else { return }
+        for index in drops.indices where drops[index].fedIndex > fedIndex {
+            drops[index].fedIndex = max(fedIndex, drops[index].fedIndex - frames)
         }
-        breakpoints.append((fedIndex: fedIndex, offset: droppedFrames))
+        recordDrop(frames: frames, atFedIndex: fedIndex)
     }
 
     public func offset(atFedIndex fedIndex: Int) -> Int {
-        var result = 0
-        for entry in breakpoints {
-            if entry.fedIndex <= fedIndex { result = entry.offset }
-        }
-        return result
+        drops.reduce(0) { $1.fedIndex <= fedIndex ? $0 + $1.frames : $0 }
     }
 
     public func absoluteFrame(fedIndex: Int) -> Int {
@@ -99,8 +112,8 @@ public struct FrameRebaser: Sendable {
     public func segments(fedStart: Int, frameCount: Int) -> [(fedOffset: Int, frameCount: Int, absoluteFirstFrame: Int)] {
         guard frameCount > 0 else { return [] }
         var cuts = [fedStart]
-        for entry in breakpoints where entry.fedIndex > fedStart && entry.fedIndex < fedStart + frameCount {
-            cuts.append(entry.fedIndex)
+        for entry in drops where entry.fedIndex > fedStart && entry.fedIndex < fedStart + frameCount {
+            if !cuts.contains(entry.fedIndex) { cuts.append(entry.fedIndex) }
         }
         cuts.sort()
         var result: [(fedOffset: Int, frameCount: Int, absoluteFirstFrame: Int)] = []
@@ -213,10 +226,14 @@ public actor SpeakerTracker: SpeakerTracking {
 
     public func feed(_ chunk: AudioChunk) async throws {
         guard started, !finished else { throw SpeechError.engineUnavailable }
-        queue.append(chunk: chunk)
+        let waiting = Int64(queue.count)
+        let skipped = queue.append(chunk: chunk)
+        if skipped > 0 {
+            rebaser.recordDrop(frames: Int(skipped / 160), atFedIndex: Int((fedSamples + waiting) / 160))
+        }
         let dropped = queue.dropExcess(maximum: Self.maxPendingSamples)
         if dropped > 0 {
-            rebaser.recordDrop(frames: dropped / 160, atFedIndex: Int(fedSamples) / 160)
+            rebaser.recordQueueDrop(frames: dropped / 160, atFedIndex: Int(fedSamples) / 160)
         }
         _ = workSignal?.yield(())
     }

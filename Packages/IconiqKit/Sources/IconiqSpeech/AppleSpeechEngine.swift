@@ -278,7 +278,7 @@ public actor AppleSpeechEngine: SpeechEngine {
         var consumed = false
         let status = converter.convert(to: out, error: nil) { _, outStatus in
             if consumed {
-                outStatus.pointee = .endOfStream
+                outStatus.pointee = .noDataNow
                 return nil
             }
             consumed = true

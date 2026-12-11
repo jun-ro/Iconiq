@@ -17,6 +17,15 @@ public enum AudioMath {
         return Float(min(1, max(0, rms)))
     }
 
+    /// Level for meters. Speech across a room has an RMS near 0.01, which would
+    /// barely move a linear meter, so -55...-15 dB is spread over 0...1.
+    public static func displayLevel(for samples: [Float]) -> Float {
+        let rms = level(for: samples)
+        guard rms > 0 else { return 0 }
+        let decibels = 20 * log10(rms)
+        return min(1, max(0, (decibels + 55) / 40))
+    }
+
     public static func isQuiet(_ samples: [Float], threshold: Float = 0.005) -> Bool {
         level(for: samples) < threshold
     }
@@ -80,7 +89,9 @@ public final class Mono16kConverter: @unchecked Sendable {
         var consumed = false
         let status = converter.convert(to: outBuffer, error: nil) { _, outStatus in
             if consumed {
-                outStatus.pointee = .endOfStream
+                // Not `.endOfStream`: that ends the converter, and every later
+                // buffer of the recording would come out empty.
+                outStatus.pointee = .noDataNow
                 return nil
             }
             consumed = true

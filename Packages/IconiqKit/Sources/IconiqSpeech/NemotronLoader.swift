@@ -111,7 +111,12 @@ enum NemotronLoader {
         timeout: TimeInterval = 25,
         defaults: UserDefaults = .standard
     ) async throws -> (manager: StreamingNemotronAsrManager, units: NemotronComputeUnits) {
-        let attempts: [NemotronComputeUnits] = [.cpuAndNeuralEngine, .cpuOnly]
+        // What worked last time goes first, so a phone whose Neural Engine
+        // cannot run the model does not wait for the time limit every lecture.
+        let attempts: [NemotronComputeUnits] = NemotronComputeDiagnostics
+            .storedComputeUnits(defaults: defaults) == .cpuOnly
+            ? [.cpuOnly] : [.cpuAndNeuralEngine, .cpuOnly]
+        let lateKey = NemotronComputeDiagnostics.storageKey(defaults: defaults)
         var lastError: Error?
         for (index, units) in attempts.enumerated() {
             try Task.checkCancellation()
@@ -128,6 +133,9 @@ enum NemotronLoader {
                         throw error
                     }
                 }, onLateResult: { lateManager in
+                    // Slow the first time, because iOS prepares the model for
+                    // the chip and keeps the result. The next load is fast.
+                    UserDefaults.standard.set(units.rawValue, forKey: lateKey)
                     Task { await lateManager.cleanup() }
                 })
                 NemotronComputeDiagnostics.store(units, defaults: defaults)

@@ -163,6 +163,14 @@ public struct NemotronRolloverController: Sendable {
         previousLiveWords = []
     }
 
+    /// Lines an empty segment up with the session clock. Audio does not
+    /// always follow on: an engine started again mid-lecture begins late, and
+    /// chunks can be dropped.
+    public mutating func alignSegmentStart(to seconds: TimeInterval) {
+        guard segmentSeconds == 0 else { return }
+        offsetSeconds = seconds
+    }
+
     /// Reset for a brand-new session.
     public mutating func resetSession() {
         offsetSeconds = 0

@@ -20,18 +20,19 @@ public actor FileTranscriber {
     }
 
     /// Transcribes from `startTime` (seconds into the file/segment
-    /// timeline) to the end. Progress is 0...1 of the audio from
-    /// `startTime` to the end. Word times in the result are absolute file
+    /// timeline) to `endTime`, or to the end when nil. Progress is 0...1 of
+    /// that stretch. Word times in the result are absolute file
     /// times (`startTime` is added back). Honours cancellation: a
     /// cancelled run finishes the engine and throws `CancellationError`.
     public func transcribe(
         fileURL: URL,
         startTime: TimeInterval = 0,
+        endTime: TimeInterval? = nil,
         locale: Locale = .current,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> [TranscriptWord] {
         do {
-            return try await transcribeOrThrow(fileURL: fileURL, startTime: startTime, locale: locale, progress: progress)
+            return try await transcribeOrThrow(fileURL: fileURL, startTime: startTime, endTime: endTime, locale: locale, progress: progress)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as SpeechError {
@@ -44,11 +45,12 @@ public actor FileTranscriber {
     private func transcribeOrThrow(
         fileURL: URL,
         startTime: TimeInterval,
+        endTime: TimeInterval?,
         locale: Locale,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> [TranscriptWord] {
         let sources = try Self.sources(at: fileURL)
-        guard !sources.isEmpty else { throw SpeechError.modelMissing }
+        guard !sources.isEmpty else { return [] }
 
         // Total duration, for progress.
         var totalDuration: TimeInterval = 0
@@ -57,7 +59,7 @@ public actor FileTranscriber {
             totalDuration += Self.duration(of: file)
         }
         let fromTime = max(0, startTime)
-        let totalFromStart = max(0, totalDuration - fromTime)
+        let totalFromStart = max(0, min(totalDuration, endTime ?? totalDuration) - fromTime)
         guard totalFromStart > 0 else { return [] }
 
         try await engine.prepare()
@@ -80,7 +82,8 @@ public actor FileTranscriber {
         var nextStartSample: Int64 = 0
         do {
             var skippedSeconds: TimeInterval = 0
-            for source in sources {
+            let lastSample = Int64(totalFromStart * Double(AudioChunk.sampleRate))
+            for source in sources where nextStartSample < lastSample {
                 try Task.checkCancellation()
                 let file = try AVAudioFile(forReading: source)
                 let duration = Self.duration(of: file)
@@ -93,12 +96,14 @@ public actor FileTranscriber {
                     let skipFrames = AVAudioFramePosition(remainingSkip * file.processingFormat.sampleRate)
                     file.framePosition = min(skipFrames, file.length)
                 }
-                while file.framePosition < file.length {
+                while file.framePosition < file.length, nextStartSample < lastSample {
                     try Task.checkCancellation()
                     guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192) else { break }
                     try file.read(into: buffer)
                     if buffer.frameLength == 0 { break }
-                    let samples = converter.convert(buffer)
+                    // Audio after the end was transcribed already; reading
+                    // past it would repeat words.
+                    let samples = Array(converter.convert(buffer).prefix(Int(lastSample - nextStartSample)))
                     guard !samples.isEmpty else { continue }
                     let chunk = AudioChunk(samples: samples, startSample: nextStartSample)
                     nextStartSample += Int64(samples.count)
@@ -135,7 +140,8 @@ public actor FileTranscriber {
     static func sources(at url: URL) throws -> [URL] {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            throw SpeechError.modelMissing
+            // Not `.modelMissing`: callers wait for a download on that.
+            throw SpeechError.modelFailed("The recording file is missing")
         }
         if isDirectory.boolValue {
             let segments = SafetyAudioWriter.segmentURLs(in: url)

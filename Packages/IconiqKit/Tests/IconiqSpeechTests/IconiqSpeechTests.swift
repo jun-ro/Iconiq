@@ -56,8 +56,35 @@ final class Mono16kConverterTests: XCTestCase {
             right[index] = value
         }
         let converted = Mono16kConverter().convert(buffer)
-        XCTAssertEqual(converted.count, 1600, accuracy: 0)
+        // The resampler keeps a few samples back for the next buffer.
+        XCTAssertEqual(Double(converted.count), 1600, accuracy: 40)
         XCTAssertTrue(AudioMath.level(for: converted) > 0.5)
+    }
+
+    func testConvertsEveryBufferOfALongRecording() throws {
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let converter = Mono16kConverter()
+        var total = 0
+        var lastLevel: Float = 0
+        for block in 0..<50 {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            buffer.frameLength = 4800
+            let channel = try XCTUnwrap(buffer.floatChannelData)[0]
+            for index in 0..<4800 {
+                channel[index] = sin(2 * .pi * 440 * Float(block * 4800 + index) / 48_000)
+            }
+            let samples = converter.convert(buffer)
+            total += samples.count
+            lastLevel = AudioMath.level(for: samples)
+        }
+        XCTAssertEqual(Double(total), 80_000, accuracy: 400, "5 s in, 5 s out")
+        XCTAssertGreaterThan(lastLevel, 0.5)
+    }
+
+    func testDisplayLevelMovesForFarSpeech() {
+        XCTAssertEqual(AudioMath.displayLevel(for: [0, 0]), 0)
+        XCTAssertGreaterThan(AudioMath.displayLevel(for: [0.01, -0.01]), 0.3)
+        XCTAssertEqual(AudioMath.displayLevel(for: [0.5, -0.5]), 1)
     }
 
     func testEmptyBuffer() throws {
@@ -200,9 +227,9 @@ final class NemotronEngineWithFakeBackendTests: XCTestCase {
         }
 
         let silence = [Float](repeating: 0, count: 8000) // 0.5 s, quiet => pause
-        for _ in 0..<2 {
+        for index in 0..<2 {
             // 1.0 s into segment 1 (pause rollover threshold).
-            try await engine.feed(AudioChunk(samples: silence, startSample: 0))
+            try await engine.feed(AudioChunk(samples: silence, startSample: Int64(index * 8000)))
         }
         // Rollover must have happened by now inside feed; feed segment 2.
         try await engine.feed(AudioChunk(samples: silence, startSample: 16_000))
@@ -222,17 +249,40 @@ final class NemotronEngineWithFakeBackendTests: XCTestCase {
         XCTAssertTrue(released, "finish must release the loaded model")
     }
 
-    func testNonEnglishLocaleRejected() async {
-        let backend = FakeNemotronBackend(segments: [[]])
-        let engine = NemotronSpeechEngine(backend: backend)
-        do {
-            _ = try await engine.start(locale: Locale(identifier: "de_DE"))
-            XCTFail("expected languageUnsupported")
-        } catch let error as SpeechError {
-            XCTAssertEqual(error, .languageUnsupported)
-        } catch {
-            XCTFail("wrong error: \(error)")
+    private func starts(feeding chunks: [AudioChunk], segments: [[SegmentWord]]) async throws -> [TimeInterval] {
+        let engine = NemotronSpeechEngine(backend: FakeNemotronBackend(segments: segments))
+        let stream = try await engine.start(locale: Locale(identifier: "de_DE"))
+        for chunk in chunks { try await engine.feed(chunk) }
+        try await engine.finish()
+        var words: [TranscriptWord] = []
+        for try await event in stream {
+            if case .words(let batch) = event { words += batch }
         }
+        return words.map(\.start)
+    }
+
+    func testEngineStartedMidLectureUsesSessionTime() async throws {
+        let second = [Float](repeating: 0.1, count: 16_000)
+        let result = try await starts(
+            feeding: [AudioChunk(samples: second, startSample: 600 * 16_000)],
+            segments: [[SegmentWord(text: "late", start: 0.5, end: 0.8)]]
+        )
+        XCTAssertEqual(result, [600.5])
+    }
+
+    func testMissingAudioKeepsLaterWordsOnTime() async throws {
+        let second = [Float](repeating: 0.1, count: 16_000)
+        let result = try await starts(
+            feeding: [
+                AudioChunk(samples: second, startSample: 0),
+                AudioChunk(samples: second, startSample: 30 * 16_000),
+            ],
+            segments: [
+                [SegmentWord(text: "before", start: 0.2, end: 0.4)],
+                [SegmentWord(text: "after", start: 0.5, end: 0.8)],
+            ]
+        )
+        XCTAssertEqual(result, [0.2, 30.5])
     }
 }
 
@@ -245,6 +295,16 @@ final class SampleQueueTests: XCTestCase {
         queue.append(chunk: AudioChunk(samples: [3], startSample: 5))
         XCTAssertEqual(queue.samples, [1, 2, 0, 0, 0, 3])
         XCTAssertEqual(queue.startSample, 0)
+    }
+
+    func testLateStartAndLongGapAreReportedNotPadded() {
+        var queue = SampleQueue()
+        let block = [Float](repeating: 1, count: 1600)
+        XCTAssertEqual(queue.append(chunk: AudioChunk(samples: block, startSample: 320_000)), 320_000)
+        XCTAssertEqual(queue.append(chunk: AudioChunk(samples: block, startSample: 321_600)), 0)
+        XCTAssertEqual(queue.append(chunk: AudioChunk(samples: block, startSample: 1_923_200)), 1_600_000)
+        XCTAssertEqual(queue.append(chunk: AudioChunk(samples: block, startSample: 1_924_800)), 0)
+        XCTAssertEqual(queue.count, 6400)
     }
 
     func testOverlapIsTrimmed() {
@@ -272,6 +332,17 @@ final class FrameRebaserTests: XCTestCase {
         XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 99), 99)
         XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 100), 150)
         XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 200), 250)
+    }
+
+    func testQueueDropBeforeASkipKeepsBothInPlace() {
+        var rebaser = FrameRebaser()
+        // Frames 0..<100 wait, then session time jumps by 1000 frames.
+        rebaser.recordDrop(frames: 1000, atFedIndex: 100)
+        // The oldest 40 waiting frames are thrown away.
+        rebaser.recordQueueDrop(frames: 40, atFedIndex: 0)
+        XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 0), 40)
+        XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 59), 99)
+        XCTAssertEqual(rebaser.absoluteFrame(fedIndex: 60), 1100)
     }
 
     func testSegmentsSplitAtBreakpoint() {
@@ -335,7 +406,10 @@ final class SpeechErrorMappingTests: XCTestCase {
     }
 
     func testPrepareFailuresBecomeModelFailed() {
-        XCTAssertEqual(SpeechErrorMapping.asPrepareFailure(ASRError.modelLoadFailed), .modelMissing)
+        XCTAssertEqual(SpeechErrorMapping.asPrepareFailure(SpeechError.modelMissing), .modelMissing)
+        if case .modelFailed = SpeechErrorMapping.asPrepareFailure(ASRError.modelLoadFailed) {} else {
+            XCTFail("a model that does not load is not a missing download")
+        }
         XCTAssertEqual(
             SpeechErrorMapping.asPrepareFailure(SpeechError.engineUnavailable),
             .modelFailed("Speech engine unavailable on this device"))

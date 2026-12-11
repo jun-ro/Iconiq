@@ -14,7 +14,7 @@ import IconiqCore
 /// Events:
 /// - audio chunks carry a `startSample` that counts only recorded samples;
 ///   pausing the engine does not advance it;
-/// - level is emitted about 20 times per second while chunks flow;
+/// - level is emitted about 10 times per second while chunks flow;
 /// - interruptions, route changes, engine configuration changes and media
 ///   services resets stop/restart the engine and surface as events.
 ///
@@ -22,7 +22,7 @@ import IconiqCore
 /// there too, independently of any speech engine, so a failed engine (or
 /// an app crash) never loses the recording. The container is
 /// crash-tolerant: a `.caf` URL gets one linear-PCM CAF file (readable up
-/// to the last complete packet after a crash); any other URL is treated
+/// to the last write after a crash); any other URL is treated
 /// as a directory receiving rolling 30-second AAC segments
 /// (`segment-000000.m4a`, …), each closed before the next begins, so a
 /// crash loses at most the open segment. A file failure disables file
@@ -43,7 +43,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private var started = false
     private var userPaused = false
     private var interrupted = false
-    private var wasRunningBeforeInterruption = false
+    private var restartPending = false
     private var clock = SampleClock()
     private var samplesSinceLevel = 0
     private var queuedBuffers: [AVAudioPCMBuffer] = []
@@ -73,6 +73,8 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             throw SpeechError.engineUnavailable
         }
         started = true
+        userPaused = false
+        interrupted = false
         lock.unlock()
 
         // The conversion queue behind this stream is bounded (oldest
@@ -120,8 +122,16 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         userPaused = false
         interrupted = false
         lock.unlock()
-        try configureSession()
-        try startEngine()
+        do {
+            try configureSession()
+            try startEngine()
+        } catch {
+            // Still paused, so the user can press resume again.
+            lock.lock()
+            userPaused = true
+            lock.unlock()
+            throw SpeechErrorMapping.map(error)
+        }
     }
 
     public func stop() async {
@@ -130,11 +140,8 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             lock.unlock()
             return
         }
-        started = false
         userPaused = true
         let engine = self.engine
-        let continuation = self.continuation
-        self.continuation = nil
         let observers = self.observers
         self.observers = []
         lock.unlock()
@@ -144,10 +151,16 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
         }
+        // The last buffers hold the end of the last sentence.
         convertQueue.sync {
+            while self.drainOne() {}
             self.safetyWriter?.close()
-            self.queuedBuffers.removeAll()
         }
+        lock.lock()
+        started = false
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
         continuation?.finish()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -179,39 +192,68 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
 
     // MARK: - Engine lifecycle (call on any queue; engine ops are serialised by lock where needed)
 
+    /// Always a new engine: one that lived through a route change can keep the
+    /// old hardware format, and installing a tap with it crashes the app.
     private func startEngine() throws {
+        let engine = AVAudioEngine()
         lock.lock()
-        let engine = self.engine
+        let old = self.engine
+        self.engine = engine
         lock.unlock()
+        old.inputNode.removeTap(onBus: 0)
+        old.stop()
 
         let input = engine.inputNode
-        let inputFormat = input.inputFormat(forBus: 0)
+        let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw SpeechError.engineUnavailable
         }
-
-        engine.mainMixerNode.removeTap(onBus: 0)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+        // A nil format means "whatever the hardware delivers"; the converter
+        // adapts to each buffer.
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
             self?.handleTap(buffer: buffer)
         }
-        converter.reset()
         try engine.start()
+
+        // Pause or stop may have arrived while this engine was starting.
+        lock.lock()
+        let unwanted = userPaused || !started
+        lock.unlock()
+        if unwanted { engine.stop() }
     }
 
-    private func restartEngine() {
+    /// Restarts after a hardware change. Several notifications arrive for one
+    /// change, so they are combined, and nothing happens while the engine still
+    /// runs. A Bluetooth switch can fail for a moment, so it tries for 10 s.
+    private func restartEngine(force: Bool = false, attempt: Int = 0) {
         lock.lock()
-        let shouldRun = started && !userPaused && !interrupted
+        guard started, !userPaused, !interrupted, !restartPending || attempt > 0 else {
+            lock.unlock()
+            return
+        }
+        restartPending = true
         lock.unlock()
-        guard shouldRun else { return }
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.2 : 0.5)) { [weak self] in
             guard let self else { return }
-            self.engine.stop()
+            self.lock.lock()
+            let shouldRun = self.started && !self.userPaused && !self.interrupted
+                && (force || attempt > 0 || !self.engine.isRunning)
+            if !shouldRun { self.restartPending = false }
+            self.lock.unlock()
+            guard shouldRun else { return }
             do {
                 try self.configureSession()
                 try self.startEngine()
-            } catch {
                 self.lock.lock()
+                self.restartPending = false
+                self.lock.unlock()
+            } catch {
+                guard attempt >= 20 else {
+                    self.restartEngine(force: force, attempt: attempt + 1)
+                    return
+                }
+                self.lock.lock()
+                self.restartPending = false
                 let continuation = self.continuation
                 self.lock.unlock()
                 continuation?.finish(throwing: SpeechErrorMapping.map(error))
@@ -219,24 +261,26 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         }
     }
 
-    private func recreateEngine() {
-        lock.lock()
-        let shouldRun = started && !userPaused && !interrupted
-        engine = AVAudioEngine()
-        converter = Mono16kConverter()
-        lock.unlock()
-        guard shouldRun else { return }
+    /// Starts again after a call or another app took the microphone. When iOS
+    /// refuses, the session stays interrupted and the next chance tries again.
+    private func recoverFromInterruption() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.lock.lock()
+            let shouldResume = self.started && !self.userPaused && self.interrupted
+            self.lock.unlock()
+            guard shouldResume else { return }
             do {
                 try self.configureSession()
                 try self.startEngine()
             } catch {
-                self.lock.lock()
-                let continuation = self.continuation
-                self.lock.unlock()
-                continuation?.finish(throwing: SpeechErrorMapping.map(error))
+                return
             }
+            self.lock.lock()
+            self.interrupted = false
+            let continuation = self.continuation
+            self.lock.unlock()
+            _ = continuation?.yield(.resumed)
         }
     }
 
@@ -251,25 +295,25 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             queuedBuffers.removeFirst()
         }
         queuedBuffers.append(copy)
-        let count = queuedBuffers.count
         lock.unlock()
-        _ = count
         convertQueue.async { [weak self] in
             self?.drainOne()
         }
     }
 
-    private func drainOne() {
+    /// Returns false when nothing was waiting.
+    @discardableResult
+    private func drainOne() -> Bool {
         lock.lock()
         guard started, !queuedBuffers.isEmpty else {
             lock.unlock()
-            return
+            return false
         }
         let buffer = queuedBuffers.removeFirst()
         lock.unlock()
 
         let samples = converter.convert(buffer)
-        guard !samples.isEmpty else { return }
+        guard !samples.isEmpty else { return true }
 
         lock.lock()
         let start = clock.takeStart(count: samples.count)
@@ -285,10 +329,11 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         if shouldEmitLevel { samplesSinceLevel = 0 }
         lock.unlock()
         if shouldEmitLevel {
-            _ = continuation?.yield(.level(AudioMath.level(for: samples)))
+            _ = continuation?.yield(.level(AudioMath.displayLevel(for: samples)))
         }
 
         safetyWriter?.write(samples: samples, startSample: start)
+        return true
     }
 
     private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -330,8 +375,13 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         newObservers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
             self?.handleMediaServicesReset()
         })
-        newObservers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.handleConfigurationChange()
+        newObservers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in
+            self?.handleConfigurationChange(note: note)
+        })
+        // iOS can refuse to restart the microphone while the app is in the
+        // background. Opening the app is the next chance.
+        newObservers.append(center.addObserver(forName: Notification.Name("UIApplicationDidBecomeActiveNotification"), object: nil, queue: nil) { [weak self] _ in
+            self?.recoverFromInterruption()
         })
 
         lock.lock()
@@ -345,9 +395,6 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         switch type {
         case .began:
             lock.lock()
-            if started && !userPaused && !interrupted {
-                wasRunningBeforeInterruption = true
-            }
             interrupted = true
             let engine = self.engine
             let continuation = self.continuation
@@ -355,26 +402,9 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             engine.stop()
             _ = continuation?.yield(.interrupted)
         case .ended:
-            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            lock.lock()
-            let shouldResume = wasRunningBeforeInterruption && !userPaused && options.contains(.shouldResume)
-            interrupted = false
-            wasRunningBeforeInterruption = false
-            let continuation = self.continuation
-            lock.unlock()
-            if shouldResume {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    do {
-                        try self.configureSession()
-                        try self.startEngine()
-                        _ = continuation?.yield(.resumed)
-                    } catch {
-                        continuation?.finish(throwing: SpeechErrorMapping.map(error))
-                    }
-                }
-            }
+            // Also without `.shouldResume`: that hint is for music. A lecture
+            // recorder that stays silent after a call loses the lecture.
+            recoverFromInterruption()
         @unknown default:
             break
         }
@@ -396,16 +426,17 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         }
         lock.lock()
         let continuation = self.continuation
-        let running = started && !userPaused && !interrupted
         lock.unlock()
         _ = continuation?.yield(.routeChanged(label))
-        if running, reason == .oldDeviceUnavailable || reason == .routeConfigurationChange || reason == .categoryChange {
-            restartEngine()
-        }
+        restartEngine()
     }
 
-    private func handleConfigurationChange() {
+    private func handleConfigurationChange(note: Notification) {
         lock.lock()
+        guard (note.object as? AVAudioEngine) === engine else {
+            lock.unlock()
+            return
+        }
         let continuation = self.continuation
         lock.unlock()
         _ = continuation?.yield(.routeChanged("engineConfigurationChange"))
@@ -417,7 +448,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         let continuation = self.continuation
         lock.unlock()
         _ = continuation?.yield(.routeChanged("mediaServicesReset"))
-        recreateEngine()
+        restartEngine(force: true)
     }
 }
 
@@ -434,6 +465,7 @@ final class SafetyAudioWriter: @unchecked Sendable {
     private let isCAF: Bool
     private let lock = NSLock()
     private var file: AVAudioFile?
+    private var caf: CAFWriter?
     private var segmentIndex = 0
     private var samplesInSegment = 0
     private var disabled = false
@@ -466,6 +498,18 @@ final class SafetyAudioWriter: @unchecked Sendable {
             lock.unlock()
             return
         }
+        if isCAF {
+            do {
+                let writer = try caf ?? CAFWriter(url: url)
+                caf = writer
+                try writer.append(samples)
+            } catch {
+                disabled = true
+                caf = nil
+            }
+            lock.unlock()
+            return
+        }
         do {
             if file == nil {
                 file = try openNext()
@@ -478,7 +522,7 @@ final class SafetyAudioWriter: @unchecked Sendable {
             }
             try file.write(from: buffer)
             samplesInSegment += samples.count
-            if !isCAF, samplesInSegment >= Self.segmentSamples {
+            if samplesInSegment >= Self.segmentSamples {
                 self.file = nil
                 segmentIndex += 1
                 samplesInSegment = 0
@@ -493,46 +537,24 @@ final class SafetyAudioWriter: @unchecked Sendable {
     func close() {
         lock.lock()
         file = nil
+        caf?.close()
+        caf = nil
         lock.unlock()
     }
 
     private func openNext() throws -> AVAudioFile {
-        if isCAF {
-            let directory = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 16_000,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-            ]
-            return try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatInt16, interleaved: false)
-        } else {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            let segmentURL = url.appendingPathComponent(Self.segmentName(index: segmentIndex))
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 16_000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRatePerChannelKey: 32_000,
-            ]
-            return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let segmentURL = url.appendingPathComponent(Self.segmentName(index: segmentIndex))
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRatePerChannelKey: 32_000,
+        ]
+        return try AVAudioFile(forWriting: segmentURL, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
     }
 
     private func makeBuffer(samples: [Float], format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        if format.commonFormat == .pcmFormatInt16 {
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, samples.count))) else { return nil }
-            buffer.frameLength = AVAudioFrameCount(samples.count)
-            guard let channel = buffer.int16ChannelData else { return nil }
-            for (index, sample) in samples.enumerated() {
-                let clamped = max(-1, min(1, sample))
-                channel[0][index] = Int16(clamped * 32767)
-            }
-            return buffer
-        }
-        return PCMBufferFactory.makeBuffer(samples: samples)
+        PCMBufferFactory.makeBuffer(samples: samples)
     }
 }
