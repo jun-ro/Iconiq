@@ -82,6 +82,7 @@ final class FakeNetwork: NetworkMonitoring, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: (@Sendable (Bool) -> Void)?
     func start(onChange: @escaping @Sendable (Bool) -> Void) { lock.withLock { handler = onChange } }
+    func stop() {}
     func emit(_ connected: Bool) {
         let current = lock.withLock { handler }
         current?(connected)
