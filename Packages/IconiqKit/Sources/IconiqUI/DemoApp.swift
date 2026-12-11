@@ -4,7 +4,7 @@ import IconiqCore
 
 /// Screens the demo can show, named by the `--demo` launch argument.
 public enum DemoScreen: String, CaseIterable, Sendable {
-    case home, empty, live, speakers, notes, media, settings, paused, largetext
+    case home, empty, live, speakers, notes, media, settings, paused, largetext, download
 }
 
 /// In-memory `AppControlling` with realistic lecture content, for previews and screenshots.
@@ -20,7 +20,8 @@ public final class DemoApp: AppControlling {
     public var live: (any LiveSessionControlling)?
     public var syncedSessions: Set<UUID>
 
-    public var preferredEngine: SpeechEngineID = .apple
+    /// Nemotron is the default speech engine; Apple speech is a manual Settings choice.
+    public var preferredEngine: SpeechEngineID = .nemotron
     public var speakerFocusEnabled = true
     public var cleanupEnabled = true
     public var keepAudio = false
@@ -43,22 +44,22 @@ public final class DemoApp: AppControlling {
     public init(screen: DemoScreen) {
         self.screen = screen
         let bayes = SessionMeta(id: Self.bayesID, title: "Bayes' theorem", createdAt: Date(), duration: 48 * 60,
-                                phase: .ready, engine: .apple,
+                                phase: .ready, engine: .nemotron,
                                 speakers: [SessionSpeaker(slot: 0, name: "Dr Lee", heardSeconds: 19 * 60),
                                             SessionSpeaker(slot: 1, name: nil, heardSeconds: 2 * 60)],
                                 focusedSlot: 0)
         let cell = SessionMeta(id: Self.cellID, title: "Cell respiration", createdAt: Date(), duration: 72 * 60,
-                               phase: .needsMedia, engine: .apple, speakers: [], focusedSlot: nil)
+                               phase: .needsMedia, engine: .nemotron, speakers: [], focusedSlot: nil)
         let supply = SessionMeta(id: Self.supplyID, title: "Supply and demand",
                                  createdAt: Date().addingTimeInterval(-86_400), duration: 55 * 60,
-                                 phase: .ready, engine: .apple, speakers: [], focusedSlot: nil)
+                                 phase: .ready, engine: .nemotron, speakers: [], focusedSlot: nil)
         let market = SessionMeta(id: Self.marketID, title: "Market failure",
                                  createdAt: Date().addingTimeInterval(-86_400 - 3600), duration: 41 * 60,
-                                 phase: .needsNotes, engine: .apple, speakers: [], focusedSlot: nil)
+                                 phase: .needsNotes, engine: .nemotron, speakers: [], focusedSlot: nil)
         sessions = screen == .empty ? [] : [bayes, cell, supply, market]
         syncedSessions = [Self.bayesID, Self.supplyID]
 
-        let modelManager = DemoModelManager()
+        let modelManager = DemoModelManager(screen: screen)
         models = modelManager
         provider = DemoProvider()
         llm = DemoLLM()
@@ -71,7 +72,7 @@ public final class DemoApp: AppControlling {
             live = DemoLiveSession(app: self, status: .paused, elapsed: 1466)
         case .largetext:
             live = DemoLiveSession(app: self, status: .recording, elapsed: 1458)
-        case .home, .empty, .media, .settings:
+        case .home, .empty, .media, .settings, .download:
             live = nil
         }
     }
@@ -91,7 +92,7 @@ public final class DemoApp: AppControlling {
     public func detail(for id: UUID) -> any SessionDetailControlling {
         if let existing = details[id] { return existing }
         let meta = sessions.first { $0.id == id }
-            ?? SessionMeta(id: id, title: "Bayes' theorem", duration: 48 * 60, phase: .ready, engine: .apple)
+            ?? SessionMeta(id: id, title: "Bayes' theorem", duration: 48 * 60, phase: .ready, engine: .nemotron)
         let detail = DemoDetail(app: self, meta: meta)
         details[id] = detail
         return detail
@@ -201,7 +202,7 @@ final class DemoLiveSession: LiveSessionControlling {
         self.level = status == .paused ? 0 : 0.72
         self.activeSlot = 0
         self.meta = SessionMeta(id: DemoApp.bayesID, title: "Bayes' theorem", createdAt: Date(), duration: elapsed,
-                                phase: .recording, engine: .apple,
+                                phase: .recording, engine: .nemotron,
                                 speakers: [SessionSpeaker(slot: 0, name: "Dr Lee", heardSeconds: 19 * 60),
                                             SessionSpeaker(slot: 1, name: nil, heardSeconds: 2 * 60)],
                                 focusedSlot: 0)
@@ -275,13 +276,24 @@ final class DemoDetail: SessionDetailControlling {
 
 @MainActor
 final class DemoModelManager: ModelManaging {
-    private var states: [ModelID: ModelState] = [
-        .appleSpeech: .installed,
-        .nemotronSpeech: .downloading(fraction: 0.62),
-        .speakerFocus: .notInstalled(approximateBytes: 95_000_000),
-        .voiceMatch: .notInstalled(approximateBytes: 28_000_000),
-        .speechCleanup: .installed,
-    ]
+    private var states: [ModelID: ModelState]
+
+    init(screen: DemoScreen) {
+        let nemotron: ModelState
+        switch screen {
+        case .download: nemotron = .downloading(fraction: 0.42)
+        case .settings: nemotron = .downloading(fraction: 0.62)
+        case .live, .speakers, .notes, .paused, .largetext, .media: nemotron = .installed
+        case .home, .empty: nemotron = .notInstalled(approximateBytes: 600_000_000)
+        }
+        states = [
+            .appleSpeech: .installed,
+            .nemotronSpeech: nemotron,
+            .speakerFocus: .notInstalled(approximateBytes: 95_000_000),
+            .voiceMatch: .notInstalled(approximateBytes: 28_000_000),
+            .speechCleanup: .installed,
+        ]
+    }
     func state(of model: ModelID) async -> ModelState { states[model] ?? .unavailable(reason: "Not available") }
     func updates(for model: ModelID) async -> AsyncStream<ModelState> {
         AsyncStream { continuation in continuation.yield(states[model] ?? .notInstalled(approximateBytes: nil)); continuation.finish() }

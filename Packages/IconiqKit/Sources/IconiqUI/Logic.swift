@@ -55,7 +55,7 @@ enum WordStyler {
             if hidden.contains(index) {
                 return StyledWord(text: word.text, role: .hidden, index: index)
             }
-            if let focusedSlot, word.speaker == .slot(focusedSlot) == false, case .slot = word.speaker {
+            if let focusedSlot, case .slot(let slot) = word.speaker, slot != focusedSlot {
                 return StyledWord(text: word.text, role: .otherSpeaker, index: index)
             }
             if isCurrentSegment, index == current {

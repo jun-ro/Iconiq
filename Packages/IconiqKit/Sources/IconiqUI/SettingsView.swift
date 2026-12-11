@@ -191,7 +191,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var onPhoneSection: some View {
         sectionHeader("On this phone")
-        ForEach(ModelID.allCases, id: \.self) { model in
+        ForEach([ModelID.nemotronSpeech, .appleSpeech, .speakerFocus, .voiceMatch, .speechCleanup], id: \.self) { model in
             ModelRow(app: app, model: model)
         }
         toggleRow(title: "Clean up speech", subtitle: "Hides \"um\" and repeats",
@@ -208,7 +208,7 @@ struct SettingsView: View {
     private var engineRow: some View {
         IQRow {
             IQRowText(title: "Speech engine",
-                      message: app.preferredEngine == .apple ? "Apple Speech (on iOS 26+)" : "Nemotron — higher accuracy, downloads")
+                      message: app.preferredEngine == .nemotron ? "Nemotron (default) — about 600 MB download" : "Apple Speech — manual choice")
             Spacer()
             Picker("Speech engine", selection: Binding(get: { app.preferredEngine }, set: { app.preferredEngine = $0 })) {
                 Text("Apple").tag(SpeechEngineID.apple)

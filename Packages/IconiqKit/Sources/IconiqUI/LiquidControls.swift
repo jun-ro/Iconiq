@@ -152,6 +152,7 @@ struct LiquidControls: View {
     }
 
     private func drawIcons(ctx: GraphicsContext, size: CGSize, cx: Double, cy: Double, leftX: Double, leftY: Double, rightX: Double, rightY: Double, scale: Double) {
+        var g = ctx
         let dark = IQ.orangeDark
         let iconOpacity = max(0, min(1, split * 2.6 - 1.6))
         guard isLiveLike else { return }
@@ -162,24 +163,24 @@ struct LiquidControls: View {
             tri.addLine(to: CGPoint(x: cx - 8 * scale, y: cy + 13 * scale))
             tri.addLine(to: CGPoint(x: cx + 13 * scale, y: cy))
             tri.closeSubpath()
-            ctx.fill(tri, with: .color(dark))
-            ctx.stroke(tri, with: .color(dark), style: StrokeStyle(lineWidth: 8 * scale, lineCap: .round, lineJoin: .round))
+            g.fill(tri, with: .color(dark))
+            g.stroke(tri, with: .color(dark), style: StrokeStyle(lineWidth: 8 * scale, lineCap: .round, lineJoin: .round))
         } else {
             let b1 = (26 + level * 12) * scale
             let b2 = (26 + level * 12 * abs(sin(time * 9))) * scale
-            ctx.opacity = max(0, 1 - hold.progress * 2.5)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - 15 * scale, y: cy - b1 / 2, width: 11 * scale, height: b1), cornerSize: CGSize(width: 5.5 * scale, height: 5.5 * scale)), with: .color(dark))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + 4 * scale, y: cy - b2 / 2, width: 11 * scale, height: b2), cornerSize: CGSize(width: 5.5 * scale, height: 5.5 * scale)), with: .color(dark))
-            ctx.opacity = 1
+            g.opacity = max(0, 1 - hold.progress * 2.5)
+            g.fill(Path(roundedRect: CGRect(x: cx - 15 * scale, y: cy - b1 / 2, width: 11 * scale, height: b1), cornerSize: CGSize(width: 5.5 * scale, height: 5.5 * scale)), with: .color(dark))
+            g.fill(Path(roundedRect: CGRect(x: cx + 4 * scale, y: cy - b2 / 2, width: 11 * scale, height: b2), cornerSize: CGSize(width: 5.5 * scale, height: 5.5 * scale)), with: .color(dark))
+            g.opacity = 1
         }
 
-        ctx.opacity = iconOpacity
+        g.opacity = iconOpacity
         // Check on the left drop.
         var check = Path()
         check.move(to: CGPoint(x: leftX - 10 * scale, y: leftY))
         check.addLine(to: CGPoint(x: leftX - 3 * scale, y: leftY + 8 * scale))
         check.addLine(to: CGPoint(x: leftX + 10 * scale, y: leftY - 7 * scale))
-        ctx.stroke(check, with: .color(dark), style: StrokeStyle(lineWidth: 6 * scale, lineCap: .round, lineJoin: .round))
+        g.stroke(check, with: .color(dark), style: StrokeStyle(lineWidth: 6 * scale, lineCap: .round, lineJoin: .round))
 
         // Notes lines on the right drop (cycling lengths like the mockup).
         let q = mode == .live && !frozen ? (time * 0.5).truncatingRemainder(dividingBy: 1) : 1.0
@@ -187,20 +188,20 @@ struct LiquidControls: View {
             let base: Double = [20, 20, 12][i]
             let len = max(0.1, min(1, q * 3.4 - Double(i))) * base * scale
             let y = rightY + (-9 + Double(i) * 9) * scale
-            ctx.stroke(Path { p in p.move(to: CGPoint(x: rightX - 10 * scale, y: y)); p.addLine(to: CGPoint(x: rightX - 10 * scale + len, y: y)) },
+            g.stroke(Path { p in p.move(to: CGPoint(x: rightX - 10 * scale, y: y)); p.addLine(to: CGPoint(x: rightX - 10 * scale + len, y: y)) },
                        with: .color(dark), style: StrokeStyle(lineWidth: 4.6 * scale, lineCap: .round))
         }
-        ctx.opacity = 1
+        g.opacity = 1
 
         // Growing check in the centre as the hold completes.
         if hold.progress > 0.3 {
-            ctx.opacity = (hold.progress - 0.3) / 0.7
+            g.opacity = (hold.progress - 0.3) / 0.7
             var big = Path()
             big.move(to: CGPoint(x: cx - 14 * scale, y: cy + 1))
             big.addLine(to: CGPoint(x: cx - 4 * scale, y: cy + 12 * scale))
             big.addLine(to: CGPoint(x: cx + 15 * scale, y: cy - 11 * scale))
-            ctx.stroke(big, with: .color(dark), style: StrokeStyle(lineWidth: 9 * scale, lineCap: .round, lineJoin: .round))
-            ctx.opacity = 1
+            g.stroke(big, with: .color(dark), style: StrokeStyle(lineWidth: 9 * scale, lineCap: .round, lineJoin: .round))
+            g.opacity = 1
         }
     }
 

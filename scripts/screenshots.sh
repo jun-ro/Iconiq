@@ -16,7 +16,7 @@ APP_PATH="${APP_PATH:-build-sim/Build/Products/Debug-iphonesimulator/Iconiq.app}
 SCREENSHOT_DIR="${SCREENSHOT_DIR:-screenshots}"
 
 # One place that lists the demo screens. Keep in sync with DemoScreen in App/IconiqApp.swift.
-DEMOS=(home empty live paused speakers notes media settings largetext)
+DEMOS=(home empty download live paused speakers notes media settings largetext)
 
 mkdir -p "$SCREENSHOT_DIR"
 

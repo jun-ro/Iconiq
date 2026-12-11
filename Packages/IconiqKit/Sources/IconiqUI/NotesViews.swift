@@ -40,8 +40,8 @@ struct NotesContentView: View {
 
 /// Sheet body used by both the live-notes sheet and the finished-notes tab.
 struct SheetShell<Content: View>: View {
-    @ViewBuilder var content: () -> Content
     var onClose: () -> Void
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -49,7 +49,8 @@ struct SheetShell<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: onClose) {
                     Capsule().fill(IQ.grabber).frame(width: 44, height: 6)
-                        .frame(maxWidth: .infinity, contentShape: Rectangle())
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                         .frame(height: 20)
                 }
                 .buttonStyle(.plain)

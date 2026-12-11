@@ -56,6 +56,8 @@ struct RecordingView: View {
     @State private var follow = ScrollFollowState()
     @State private var startError: String? = nil
     @State private var finishing = false
+    @State private var nemotronState: ModelState? = nil
+    @State private var downloadDismissed = false
 
     private var live: (any LiveSessionControlling)? { app.live }
 
@@ -78,6 +80,10 @@ struct RecordingView: View {
         }
         .onAppear { if sheet == .none { sheet = initialSheet } }
         .animation(reduceMotion ? nil : IQ.fade, value: sheet)
+        .task {
+            for await update in await app.models.updates(for: .nemotronSpeech) { nemotronState = update }
+            nemotronState = await app.models.state(of: .nemotronSpeech)
+        }
     }
 
     // MARK: Idle
@@ -95,8 +101,9 @@ struct RecordingView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
-            if let startError {
-                banner(startError) { startError = nil }
+            downloadPrompt
+            if let message = startError {
+                banner(message) { startError = nil }
             }
             Spacer(minLength: 8)
             LiquidControls(mode: .idle, level: 0, time: stableTime, stable: stable, initialSplit: 0,
@@ -181,6 +188,64 @@ struct RecordingView: View {
         }
     }
 
+    // MARK: Nemotron download prompt (372pt-reference layout: iPhone 14 Pro, 393x852)
+
+    private var modelMissing: Bool {
+        guard app.preferredEngine == .nemotron, let state = nemotronState else { return false }
+        if case .installed = state { return false }
+        return true
+    }
+
+    @ViewBuilder
+    private var downloadPrompt: some View {
+        if modelMissing, !downloadDismissed, let state = nemotronState {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Speech model").font(IQ.rowTitle).foregroundStyle(IQ.cream)
+                switch state {
+                case .downloading(let fraction):
+                    Text("Downloading over Wi-Fi — about 600 MB. You can start now: audio is recorded straight away and turned into text once the model is ready.")
+                        .font(IQ.caption).foregroundStyle(IQ.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ProgressView(value: min(max(fraction, 0), 1)).tint(IQ.orange)
+                    HStack(spacing: 10) {
+                        Text("\(Int(fraction * 100))%").font(IQ.captionBold).foregroundStyle(IQ.softInk)
+                        Spacer()
+                        Button("Cancel") { Task { await app.models.cancel(.nemotronSpeech) } }
+                            .font(IQ.captionBold).foregroundStyle(IQ.orange)
+                    }
+                case .failed(let message):
+                    Text(message.isEmpty ? "The speech model download failed. Your recording still works — audio is saved and turned into text when the model is ready." : message)
+                        .font(IQ.caption).foregroundStyle(IQ.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button("Download over Wi-Fi") { Task { await app.models.install(.nemotronSpeech, allowCellular: false) } }
+                            .font(IQ.captionBold).padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(IQ.orange, in: Capsule()).foregroundStyle(IQ.orangeDark)
+                        Button("Later") { downloadDismissed = true }
+                            .font(IQ.captionBold).foregroundStyle(IQ.muted)
+                    }
+                case .unavailable(let reason):
+                    Text(reason).font(IQ.caption).foregroundStyle(IQ.muted)
+                default:
+                    Text("Download once over Wi-Fi — about 600 MB for accurate lecture speech. You can start now: audio is recorded straight away and turned into text once the model is ready.")
+                        .font(IQ.caption).foregroundStyle(IQ.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button("Download over Wi-Fi") { Task { await app.models.install(.nemotronSpeech, allowCellular: false) } }
+                            .font(IQ.captionBold).padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(IQ.orange, in: Capsule()).foregroundStyle(IQ.orangeDark)
+                        Button("Not now") { downloadDismissed = true }
+                            .font(IQ.captionBold).foregroundStyle(IQ.muted)
+                    }
+                }
+            }
+            .padding(14)
+            .background(IQ.raised, in: RoundedRectangle(cornerRadius: IQ.radiusCard, style: .continuous))
+            .padding(.horizontal, 24).padding(.top, 12)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
     // MARK: Pieces
 
     private var circleSize: CGFloat {
@@ -224,7 +289,9 @@ struct RecordingView: View {
             case .interrupted: return "Paused by a call or another app. Tap the centre button to resume."
             case .failed(let m): return m.isEmpty ? "Recording stopped. Tap the centre button to start again." : m
             case .finishing: return "Finishing…"
-            case .recording, .paused: return PlainError.notesStatus(live.notesStatus)
+            case .recording, .paused:
+                if modelMissing { return "Recording audio now. Text will appear once the speech model is ready." }
+                return PlainError.notesStatus(live.notesStatus)
             }
         }()
         if let message {
