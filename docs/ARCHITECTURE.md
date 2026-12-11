@@ -44,7 +44,7 @@ Everything except the thin app target lives in `Packages/IconiqKit`.
 | `IconiqCloud` | Core | LLM client, provider presets, Keychain, live notes engine |
 | `IconiqMedia` | Core | Scene planning, drawing, narration, MP4 and image export, resumable jobs |
 | `IconiqUI` | Core | Design tokens, circle, ASCII visualizer, all screens, demo data for previews and screenshots |
-| `Iconiq` (app) | all | Composition root and session coordinator |
+| `Iconiq` (app) | all | Composition root |
 
 Rules:
 
@@ -54,6 +54,10 @@ Rules:
 - FluidAudio is pinned exactly to 0.18.6 with `traits: ["Diarizer"]`, which drops text-to-speech and
   the text-normalization binary.
 - No other third-party Swift package.
+- Secrets go through `SecretStoring` in Core. Downloadable models are `ModelInstalling` values that
+  `ModelManager` in Core combines, so Speech and Cleanup never meet.
+- The session coordinator lives in `IconiqCore/Coordinator` and uses protocols only, so it can be tested with
+  fakes. The app target only connects real implementations.
 
 ## Audio and speech
 
@@ -94,9 +98,13 @@ SpeakerAttributor (Core) joins words and frames by absolute time, never by arriv
 - With a focused speaker, only that speaker's words are sent.
 - Backoff is 60 s times failures, capped at 5 minutes. Honour `Retry-After`. Stop on 401.
 - The API key lives in the Keychain, and is never logged or written to a file.
-- Provider presets: OpenCode Zen (paid models), OpenCode Go, OpenRouter, custom.
-  Go requests identify honestly as `Iconiq/<version>` and send `x-opencode-session`. The app shows that
-  Go is meant for coding agents and may refuse lecture traffic. Iconiq never poses as another client.
+- Provider presets, in this order: OpenCode Go (default), OpenCode Zen (paid models), OpenRouter, custom.
+- OpenCode Go: base URL `https://opencode.ai/inference/go/openai/v1`, model list at
+  `https://opencode.ai/inference/go/v1/models`. Default model `deepseek-v4.1-flash`, backup `glm-5.3-flash`.
+  Hide or clearly mark models that train on user data.
+- Go requests identify honestly as `Iconiq/<version>` and send a stable `x-opencode-session` per lecture. Go
+  expects coding-agent traffic and may refuse lecture notes. The app says so in Settings, shows a refusal
+  plainly and offers another provider. Iconiq never poses as another client.
 - Before the first request the app says which provider will receive transcript text.
 
 ## Teaching media

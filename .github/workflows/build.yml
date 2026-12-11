@@ -94,6 +94,10 @@ jobs:
 
   build:
     name: Build, screenshots and IPA
+    # Feature branches only run package tests, to keep the macOS queue short. UI branches need screenshots.
+    if: >-
+      github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') ||
+      startsWith(github.ref, 'refs/heads/agent/ui') || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 45
     steps:

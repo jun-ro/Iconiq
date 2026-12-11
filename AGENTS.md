@@ -15,3 +15,7 @@ Read `docs/ARCHITECTURE.md` first. It overrides `docs/research/`.
 - Do not copy the Hex name, logo, character or assets. If you adapt Hex code, list the file and the MIT
   notice in `THIRD_PARTY_NOTICES.md`.
 - Never force-push, and never push to `main` unless your task says so.
+- Work on your own branch in your own worktree. In `Package.swift` change only your module's targets. In
+  `THIRD_PARTY_NOTICES.md` only add your own entry.
+- Feature branches run package tests only. To get an app build, run `gh workflow run build.yml --ref <branch>`.
+  The macOS queue is shared, so read all compiler errors in a log and fix them together before you push again.
