@@ -30,8 +30,22 @@ final class StubURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        // URLSession hands protocols the body as a stream; read it back so
+        // tests can assert on the JSON that was sent.
+        var recorded = request
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count > 0 { data.append(buffer, count: count) } else { break }
+            }
+            if !data.isEmpty { recorded.httpBody = data }
+        }
         let mode = Self.lock.withLock { () -> Mode? in
-            Self._requests.append(request)
+            Self._requests.append(recorded)
             return Self._mode
         }
         guard let mode else {
