@@ -22,7 +22,6 @@ struct CircleView: View {
             ctx.fill(Path(ellipseIn: CGRect(x: cx - radius * 1.35, y: cy - radius * 1.35, width: radius * 2.7, height: radius * 2.7)),
                      with: .radialGradient(glow, center: CGPoint(x: cx, y: cy), startRadius: radius * 0.8, endRadius: radius * 1.35))
 
-            ctx.save()
             ctx.clip(Path(ellipseIn: CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)))
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(IQ.discFill))
 
@@ -51,7 +50,6 @@ struct CircleView: View {
             ])
             ctx.fill(Path(ellipseIn: CGRect(x: cx - radius * 1.02, y: cy - radius * 1.02, width: radius * 2.04, height: radius * 2.04)),
                      with: .radialGradient(rim, center: CGPoint(x: cx, y: cy + radius * 0.06), startRadius: radius * 0.62, endRadius: radius * 1.02))
-            ctx.restore()
         }
         .accessibilityHidden(true)
     }

@@ -27,7 +27,8 @@ struct ASCIIVisualizer: View {
                     }
                     let d = rows > 0 ? 1 - Double(r) / rows : 0
                     let edge = rows - Double(r) < 1.6
-                    let flicker = 0.12 * sin(Double(x) * 12.9 + Double(r) * 78.2 + Double(Int(time * 9)) * 3.7)
+                    let flickerPhase: Double = Double(x) * 12.9 + Double(r) * 78.2 + Double(Int(time * 9)) * 3.7
+                    let flicker: Double = 0.12 * sin(flickerPhase)
                     let k = max(1, min(9, Int(((1 - d * 0.95 + flicker) * 9).rounded())))
                     let ch: Character = edge
                         ? asciiEdge[(x * 7 + Int(time * 6) + r * 3) % asciiEdge.count]
