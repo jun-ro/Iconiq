@@ -118,7 +118,7 @@ public final class VideoWriter: @unchecked Sendable {
         while !input.isReadyForMoreMediaData {
             if isCancelled || Task.isCancelled { throw VideoWriterError.cancelled }
             spins += 1
-            if spins > 6000 { throw VideoWriterError.notReady("\(field) input stalled") } // ~30 s ceiling
+            if spins > 24000 { throw VideoWriterError.notReady("\(field) input stalled") } // ~120 s ceiling
             Thread.sleep(forTimeInterval: 0.005)
         }
     }

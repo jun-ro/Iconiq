@@ -21,7 +21,9 @@ public struct MediaPipelineConfig: Hashable, Sendable {
         self.proofCheck = proofCheck; self.minimumFreeBytes = minimumFreeBytes; self.language = language
     }
 
-    public static let testing = MediaPipelineConfig(proofCheck: false, minimumFreeBytes: 0)
+    /// Simulator tests encode software H.264 at 1080p; 10 fps keeps the end-to-end MP4 test
+    /// fast while exercising the same pipeline (production default remains 30 fps).
+    public static let testing = MediaPipelineConfig(fps: 10, proofCheck: false, minimumFreeBytes: 0)
 }
 
 /// Checkpoint written to `media/manifest.json` after every scene. A crash or cancel keeps it,
