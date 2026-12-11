@@ -550,7 +550,7 @@ public actor NotesEngine: NotesWriting {
         var current: [(segment: TranscriptSegment, text: String)] = []
         var currentLength = 0
         for segment in segments {
-            let text = segment.text(focusedSlot: focusedSlot)
+            let text = segment.text(focusedOn: focusedSlot)
             let lineLength = NotesPrompts.line(segmentID: segment.id, seconds: segment.start, text: text).count
             if !current.isEmpty, currentLength + lineLength > maxCharacters {
                 result.append(current)
