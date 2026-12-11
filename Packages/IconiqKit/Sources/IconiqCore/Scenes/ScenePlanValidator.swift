@@ -174,7 +174,7 @@ public enum ScenePlanValidator {
             }
 
             let elementIDs = elementIDs(of: scene)
-            validateContent(scene, limits: limits, err: err)
+            validateContent(scene, limits: limits, err: { f, m in err(f, m) })
 
             // Reveals must name real elements and real sentences.
             var revealed = Set<String>()
@@ -193,7 +193,7 @@ public enum ScenePlanValidator {
             // Numbers in text must be grounded in the cited segments. Derived results are
             // allowed only inside worked-equation steps/answer, and are marked for review.
             let citedNumbers = scene.sources.flatMap { segmentByID[$0].map { numbers(in: $0.text) } ?? [] }
-            validateNumbers(scene: scene, cited: citedNumbers, err: err)
+            validateNumbers(scene: scene, cited: citedNumbers, err: { f, m in err(f, m) }, reviewErr: { f, m in err(f, m, review: true) })
 
             sceneIssues[scene.id] = issues
             if !issues.contains(where: \.isError) && seenSceneIDs.contains(scene.id) {
@@ -234,7 +234,7 @@ public enum ScenePlanValidator {
 
     private static func validateContent(
         _ scene: TeachingScene, limits: Limits,
-        err: (String, String, Bool) -> Void
+        err: (String, String) -> Void
     ) {
         let c = scene.content
 
@@ -268,12 +268,12 @@ public enum ScenePlanValidator {
                 if step.latex.count > limits.maxLatexLength {
                     err("equation", "step '\(step.id)' LaTeX is \(step.latex.count) characters; limit is \(limits.maxLatexLength)")
                 }
-                validateLatex(step.latex, stepID: step.id, err: err)
+                validateLatex(step.latex, stepID: step.id, err: { f, m in err(f, m) })
             }
         }
 
         if let graph = c.graph {
-            validateGraph(graph, limits: limits, err: err)
+            validateGraph(graph, limits: limits, err: { f, m in err(f, m) })
         }
 
         if let flow = c.flow {
@@ -355,7 +355,7 @@ public enum ScenePlanValidator {
         }
     }
 
-    private static func validateGraph(_ graph: SceneGraph, limits: Limits, err: (String, String, Bool) -> Void) {
+    private static func validateGraph(_ graph: SceneGraph, limits: Limits, err: (String, String) -> Void) {
         func finiteRange(_ range: [Double], name: String) -> Bool {
             guard range.count == 2 else { err("graph", "\(name) range must be [min, max]"); return false }
             guard range.allSatisfy({ $0.isFinite }) else { err("graph", "\(name) range contains a non-finite value"); return false }
@@ -416,7 +416,7 @@ public enum ScenePlanValidator {
         }
     }
 
-    private static func validateLatex(_ latex: String, stepID: String, err: (String, String, Bool) -> Void) {
+    private static func validateLatex(_ latex: String, stepID: String, err: (String, String) -> Void) {
         if latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             err("equation", "step '\(stepID)' LaTeX is empty"); return
         }
@@ -474,13 +474,13 @@ public enum ScenePlanValidator {
     private static func validateNumbers(
         scene: TeachingScene,
         cited: [Double],
-        err: (String, String, Bool) -> Void
+        err: (String, String) -> Void, reviewErr: (String, String) -> Void
     ) {
         let derived = derivedNumbers(from: cited)
         func check(_ value: Double, where field: String, allowDerived: Bool) {
             if matches(value, anyOf: cited) { return }
             if allowDerived && matches(value, anyOf: derived) {
-                err(field, "number \(value) is derived from cited segments; marked for review", review: true)
+                reviewErr(field, "number \(value) is derived from cited segments; marked for review")
                 return
             }
             err(field, "number \(value) does not appear in the cited transcript segments")
