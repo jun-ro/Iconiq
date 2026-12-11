@@ -31,13 +31,11 @@ public struct SampleQueue: Equatable, Sendable {
                 startSample = chunk.startSample - Int64(samples.count)
             }
         }
-        let chunkStartOffset = chunk.startSample - startSample
-        if chunkStartOffset < 0 {
-            let skip = Int(min(Int64(chunk.samples.count), -chunkStartOffset))
-            samples.append(contentsOf: chunk.samples.dropFirst(skip))
-        } else {
-            samples.append(contentsOf: chunk.samples)
-        }
+        // Trim any part of the chunk that overlaps samples already held.
+        let chunkEnd = chunk.startSample + Int64(chunk.samples.count)
+        let overlapEnd = min(chunkEnd, endSample)
+        let skip = Int(max(0, min(Int64(chunk.samples.count), overlapEnd - chunk.startSample)))
+        samples.append(contentsOf: chunk.samples.dropFirst(skip))
     }
 
     /// Drops oldest samples beyond `maximum`, rounded down to whole
