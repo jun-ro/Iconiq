@@ -62,7 +62,8 @@ final class CleanupModelIntegrationTests: XCTestCase {
         try await installer.install(allowCellular: true) { fraction in
             print("CLEANUP-MODEL progress \(fraction)")
         }
-        XCTAssertTrue(try await installer.isInstalled(), "real model must install")
+        let installed = try await installer.isInstalled()
+        XCTAssertTrue(installed, "real model must install")
 
         let tagger = CleanupTagger(modelDirectory: modelsDir.appendingPathComponent("cleanup-v3", isDirectory: true))
         try await tagger.prepare()

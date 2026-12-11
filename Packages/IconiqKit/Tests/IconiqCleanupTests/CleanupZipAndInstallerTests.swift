@@ -225,11 +225,13 @@ final class CleanupZipAndInstallerTests: XCTestCase {
         )
         XCTAssertEqual(installer.model, .speechCleanup)
         XCTAssertEqual(installer.approximateBytes, Int64(zip.count))
-        XCTAssertFalse(try await installer.isInstalled())
+        let initiallyInstalled = try await installer.isInstalled()
+        XCTAssertFalse(initiallyInstalled)
 
         var progressValues: [Double] = []
         try await installer.install(allowCellular: true) { progressValues.append($0) }
-        XCTAssertTrue(try await installer.isInstalled())
+        let installedAfterInstall = try await installer.isInstalled()
+        XCTAssertTrue(installedAfterInstall)
         XCTAssertEqual(counter.value, 1)
         XCTAssertEqual(progressValues.last, 1.0)
 
@@ -244,7 +246,8 @@ final class CleanupZipAndInstallerTests: XCTestCase {
         XCTAssertEqual(counter.value, 1)
 
         try await installer.remove()
-        XCTAssertFalse(try await installer.isInstalled())
+        let installedAfterRemove = try await installer.isInstalled()
+        XCTAssertFalse(installedAfterRemove)
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
     }
 
@@ -264,7 +267,8 @@ final class CleanupZipAndInstallerTests: XCTestCase {
         } catch let error as CleanupInstaller.InstallerError {
             XCTAssertEqual(error, .checksumMismatch)
         }
-        XCTAssertFalse(try await installer.isInstalled())
+        let installedAfterFailure = try await installer.isInstalled()
+        XCTAssertFalse(installedAfterFailure)
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: modelsDir.appendingPathComponent("cleanup-v3", isDirectory: true).path
         ))
