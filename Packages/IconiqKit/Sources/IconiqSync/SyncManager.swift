@@ -158,7 +158,7 @@ public actor SyncManager: SyncManaging {
         try FileManager.default.createDirectory(at: probeDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: probeDir) }
         let file = probeDir.appendingPathComponent(".iconiq-sync-test.txt")
-        try Data("Iconiq sync test \(now().timeIntervalSince1970)\n").write(to: file, options: [.atomic])
+        try Data("Iconiq sync test \(now().timeIntervalSince1970)\n".utf8).write(to: file, options: [.atomic])
         let remotePath = "\(settings.folderName)/.iconiq-sync-test.txt"
         try await destination.upload(file, to: remotePath)
     }
