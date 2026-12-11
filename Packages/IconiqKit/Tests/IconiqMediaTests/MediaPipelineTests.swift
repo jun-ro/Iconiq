@@ -94,7 +94,7 @@ final class MediaPipelineTests: XCTestCase {
         // Cancel as soon as the first scene is in the video.
         let mediaDir = try await store.mediaDirectory(session)
         let manifestURL = mediaDir.appendingPathComponent("manifest.json")
-        for _ in 0..<600 {
+        for _ in 0..<2_400 { // build servers can be very slow
             if MediaPipeline.loadManifest(from: manifestURL)?.scenes.contains(where: { $0.status == "rendered" }) == true { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }

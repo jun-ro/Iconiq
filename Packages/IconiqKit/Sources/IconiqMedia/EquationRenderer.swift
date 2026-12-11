@@ -21,8 +21,8 @@ enum EquationTile {
     /// Pixels per point in a tile. Higher than the video needs, so type stays sharp.
     static let scale: CGFloat = 3
     static let fontSize: CGFloat = 46
-    /// Scale that gives equations about 64-point type in the 1080p frame.
-    static let displayScale: CGFloat = 64 / fontSize
+    /// Scale that gives equations about 92-point type in the 1080p frame.
+    static let displayScale: CGFloat = 92 / fontSize
 }
 
 /// KaTeX in a fixed, offline `WKWebView`. The script, styles and fonts are placed inside the page
