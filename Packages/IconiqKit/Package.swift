@@ -87,7 +87,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IconiqUITests",
-            dependencies: ["IconiqUI"],
+            dependencies: ["IconiqUI", "IconiqCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]
