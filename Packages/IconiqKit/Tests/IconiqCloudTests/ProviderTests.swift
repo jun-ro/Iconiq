@@ -60,7 +60,7 @@ final class ProviderTests: XCTestCase {
 
     func testSaveValidatesSchemeModelAndKey() async {
         let store = ProviderStore(defaults: makeSuite(), secrets: MemorySecretStore())
-        let https = { (preset: ProviderSettings.Preset, url: String, model: String = "m") in
+        func https(_ preset: ProviderSettings.Preset, _ url: String, model: String = "m") -> ProviderSettings {
             ProviderSettings(preset: preset, baseURL: URL(string: url)!, model: model)
         }
         // Plain HTTP to the public internet is refused for every preset.

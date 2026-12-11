@@ -5,8 +5,8 @@ import IconiqCore
 /// URLProtocol stub: no real network in CI. The handler is set per test.
 final class StubURLProtocol: URLProtocol {
     enum Mode {
-        case respond(() @Sendable (URLRequest) -> (status: Int, body: Data, headers: [String: String]))
-        case fail(() @Sendable () -> URLError)
+        case respond(@Sendable (URLRequest) -> (status: Int, body: Data, headers: [String: String]))
+        case fail(@Sendable () -> URLError)
     }
 
     private static let lock = NSLock()
