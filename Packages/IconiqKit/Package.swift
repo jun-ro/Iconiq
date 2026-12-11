@@ -33,7 +33,8 @@ let package = Package(
         .target(
             name: "IconiqCleanup",
             dependencies: [.target(name: "IconiqCore")],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [.linkedLibrary("z")]
         ),
         .target(
             name: "IconiqCloud",
@@ -67,7 +68,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IconiqCleanupTests",
-            dependencies: ["IconiqCleanup"],
+            dependencies: ["IconiqCleanup", "IconiqCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
