@@ -87,7 +87,8 @@ final class SyncManagerTests: XCTestCase {
 
         let sessionJSON = String(data: dest.data(forPathSuffix: "/session.json") ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(sessionJSON.contains(meta.id.uuidString), sessionJSON)
-        XCTAssertTrue(await manager.isSynced(meta.id))
+        let syncedNow = await manager.isSynced(meta.id)
+        XCTAssertTrue(syncedNow)
     }
 
     func testRecordingSessionIsSkipped() async throws {
@@ -130,7 +131,8 @@ final class SyncManagerTests: XCTestCase {
         let newPaths = Array(dest.uploadedPaths().dropFirst(firstCount))
         XCTAssertEqual(newPaths.compactMap { $0.hasSuffix("/transcript.txt") ? $0 : nil }.count, 1, newPaths.description)
         XCTAssertEqual(newPaths.count, 1, "only the changed transcript should re-upload: \(newPaths)")
-        XCTAssertTrue(await manager.isSynced(meta.id))
+        let syncedNow = await manager.isSynced(meta.id)
+        XCTAssertTrue(syncedNow)
     }
 
     func testRenameKeepsSameRemoteFolder() async throws {
@@ -223,12 +225,14 @@ final class SyncManagerTests: XCTestCase {
         let (manager, _) = try await makeManager(store: store, destination: dest, network: FakeNetwork(wifi: true))
         await manager.syncNow()
         XCTAssertEqual(dest.uploadedPaths().map { $0.split(separator: "/").last.map(String.init) ?? "" }, ["transcript.txt"])
-        XCTAssertFalse(await manager.isSynced(meta.id))
+        let syncedNow = await manager.isSynced(meta.id)
+        XCTAssertFalse(syncedNow)
 
         await manager.syncNow()
         let names = dest.uploadedPaths().map { $0.split(separator: "/").last.map(String.init) ?? "" }
         XCTAssertEqual(names, ["transcript.txt", "notes.md", "session.json"], names.description)
-        XCTAssertTrue(await manager.isSynced(meta.id))
+        let syncedLater = await manager.isSynced(meta.id)
+        XCTAssertTrue(syncedLater)
     }
 
     func testTestUploadsSmallFileAndReportsFailure() async throws {
@@ -276,7 +280,8 @@ final class SyncManagerTests: XCTestCase {
         let dest = FakeDestination()
         let (manager, _) = try await makeManager(store: store, destination: dest, network: FakeNetwork(wifi: true))
         await manager.setGoogleClientID("999-xyz.apps.googleusercontent.com")
-        XCTAssertEqual(await manager.googleClientID(), "999-xyz.apps.googleusercontent.com")
+        let clientID = await manager.googleClientID()
+        XCTAssertEqual(clientID, "999-xyz.apps.googleusercontent.com")
         let persisted = defaults.data(forKey: "sync.settings").flatMap { String(data: $0, encoding: .utf8) } ?? ""
         XCTAssertFalse(persisted.contains("999-xyz"), persisted)
         XCTAssertEqual(defaults.string(forKey: "google.oauthClientID"), "999-xyz.apps.googleusercontent.com")

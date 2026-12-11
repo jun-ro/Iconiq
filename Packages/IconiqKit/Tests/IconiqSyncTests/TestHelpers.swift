@@ -118,7 +118,7 @@ final class FakeSessionStore: SessionStoring, @unchecked Sendable {
             self.segments[meta.id] = segments
             if let notes { notesMap[meta.id] = notes }
         }
-        let media = try mediaDirectory(meta.id)
+        let media = try mediaDirectoryURL(meta.id)
         for (name, contents) in mediaFiles {
             let url = media.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -141,11 +141,12 @@ final class FakeSessionStore: SessionStoring, @unchecked Sendable {
     func save(_ notes: LectureNotes, for id: UUID) async throws { lock.withLock { notesMap[id] = notes } }
     func plan(_ id: UUID) async throws -> ScenePlan? { nil }
     func save(_ plan: ScenePlan, for id: UUID) async throws {}
-    func mediaDirectory(_ id: UUID) async throws -> URL {
+    func mediaDirectoryURL(_ id: UUID) throws -> URL {
         let url = root.appendingPathComponent(id.uuidString).appendingPathComponent("media", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+    func mediaDirectory(_ id: UUID) async throws -> URL { try mediaDirectoryURL(id) }
     func voices() async throws -> [VoiceProfile] { [] }
     func save(_ voices: [VoiceProfile]) async throws {}
 }
