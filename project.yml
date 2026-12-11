@@ -53,6 +53,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers: [io.github.junro.iconiq.media]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIUserInterfaceStyle: Dark
+        UILaunchStoryboardName: LaunchScreen
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.junro.iconiq

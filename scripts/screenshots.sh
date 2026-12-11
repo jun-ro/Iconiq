@@ -43,21 +43,38 @@ xcrun simctl ui "$UDID" appearance dark || true
 
 xcrun simctl install "$UDID" "$APP_PATH"
 
+app_is_running() {
+  # True when the app process exists inside the simulator.
+  xcrun simctl spawn "$UDID" ps ax 2>/dev/null | grep -q "Iconiq.app/Iconiq"
+}
+
 failures=0
 for demo in "${DEMOS[@]}"; do
   echo "Screenshot: --demo $demo"
+  shot_ok=0
+  for attempt in 1 2; do
+    xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+    sleep 2
+    if ! xcrun simctl launch "$UDID" "$BUNDLE_ID" --demo "$demo"; then
+      echo "warning: launch failed for --demo $demo (attempt $attempt)" >&2
+      continue
+    fi
+    sleep 4
+    if ! app_is_running; then
+      echo "warning: app not running after launch for --demo $demo (attempt $attempt)" >&2
+      continue
+    fi
+    if xcrun simctl io "$UDID" screenshot --type=png "$SCREENSHOT_DIR/$demo.png"; then
+      shot_ok=1
+      break
+    fi
+    echo "warning: screenshot failed for --demo $demo (attempt $attempt)" >&2
+  done
   xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
-  if ! xcrun simctl launch "$UDID" "$BUNDLE_ID" --demo "$demo"; then
-    echo "error: failed to launch with --demo $demo" >&2
-    failures=$((failures + 1))
-    continue
-  fi
-  sleep 3
-  if ! xcrun simctl io "$UDID" screenshot --type=png "$SCREENSHOT_DIR/$demo.png"; then
-    echo "error: screenshot failed for $demo" >&2
+  if [ "$shot_ok" -ne 1 ]; then
+    echo "error: no screenshot for --demo $demo" >&2
     failures=$((failures + 1))
   fi
-  xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 done
 
 ls -lh "$SCREENSHOT_DIR"

@@ -63,14 +63,14 @@ jobs:
       - name: Run package tests (iOS Simulator)
         run: |
           set -o pipefail
+          cd Packages/IconiqKit
           xcodebuild test \
-            -packagePath Packages/IconiqKit \
             -scheme IconiqKit-Package \
             -destination "platform=iOS Simulator,name=${SIMULATOR_NAME},OS=${SIMULATOR_OS}" \
-            -derivedDataPath build \
-            -resultBundlePath TestResults.xcresult \
+            -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            -resultBundlePath "$GITHUB_WORKSPACE/TestResults.xcresult" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee xcodebuild-test.log
+            2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-test.log"
 
       - name: Test summary
         if: always()
