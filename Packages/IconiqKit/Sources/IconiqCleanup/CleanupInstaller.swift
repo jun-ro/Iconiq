@@ -215,7 +215,7 @@ public final class CleanupInstaller: ModelInstalling, @unchecked Sendable {
         if offset > 0 {
             request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
         }
-        let writer = CleanupArchiveWriter(url: partial, offset: offset, expectedBytes: artifact.bytes, progress: progress)
+        let writer = try CleanupArchiveWriter(url: partial, offset: offset, expectedBytes: artifact.bytes, progress: progress)
         try await writer.run(request, session: session)
     }
 
