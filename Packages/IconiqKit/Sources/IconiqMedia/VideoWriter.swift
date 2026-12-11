@@ -90,6 +90,9 @@ public final class VideoWriter: @unchecked Sendable {
             kCVPixelBufferHeightKey as String: height,
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            // IOSurface backing: hand-created buffers without it are rejected by the writer
+            // encoder with Fig error -12780 once the pool runs dry.
+            kCVPixelBufferIOSurfacePropertiesKey as String: NSDictionary(),
         ]
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: video, sourcePixelBufferAttributes: pixelAttributes)
@@ -140,6 +143,7 @@ public final class VideoWriter: @unchecked Sendable {
                     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                     kCVPixelBufferWidthKey as String: width,
                     kCVPixelBufferHeightKey as String: height,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: NSDictionary(),
                 ]
                 guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                           attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
