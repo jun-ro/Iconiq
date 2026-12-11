@@ -77,10 +77,11 @@ final class SpeakerAttributorTests: XCTestCase {
     func testOutOfOrderFramesJoinByAbsoluteTime() {
         var attributor = SpeakerAttributor()
         _ = attributor.label([segment(0, "late", 2, 3), segment(1, "early", 0, 1)])
-        _ = attributor.addFrames(frames(firstFrame: 200, slot0: 0.9, slot1: 0.1))
+        let lateChanged = attributor.addFrames(frames(firstFrame: 200, slot0: 0.9, slot1: 0.1))
         let changed = attributor.addFrames(frames(firstFrame: 0, slot0: 0.1, slot1: 0.9))
-        XCTAssertEqual(Set(changed.map(\.id)), [0, 1])
-        XCTAssertEqual(changed.first { $0.id == 0 }?.words.first?.speaker, .slot(0))
+        XCTAssertEqual(Set(lateChanged.map(\.id)), [0])
+        XCTAssertEqual(Set(changed.map(\.id)), [1])
+        XCTAssertEqual(lateChanged.first { $0.id == 0 }?.words.first?.speaker, .slot(0))
         XCTAssertEqual(changed.first { $0.id == 1 }?.words.first?.speaker, .slot(1))
     }
 
@@ -113,14 +114,14 @@ final class SpeakerAttributorTests: XCTestCase {
 
     func testChangingSlotCount() {
         var attributor = SpeakerAttributor()
-        // 0...1 s: one slot at 0.9. 1...2 s: two slots, slot1 at 0.9.
-        _ = attributor.addFrames(SpeakerFrames(firstFrame: 0, slotCount: 1, probabilities: Array(repeating: 0.9, count: 100)))
-        _ = attributor.addFrames(frames(firstFrame: 100, slot0: 0.1, slot1: 0.9))
+        // 0...1 s: one slot at 1.0. 1...2 s: two slots, slot1 at 0.9.
+        _ = attributor.addFrames(SpeakerFrames(firstFrame: 0, slotCount: 1, probabilities: Array(repeating: 1.0, count: 100)))
+        _ = attributor.addFrames(frames(firstFrame: 100, slot0: 0.2, slot1: 0.9))
         let labelled = attributor.label([
             segment(0, "second", 1, 2), segment(1, "whole", 0, 2),
         ])
         XCTAssertEqual(labelled[0].words.first?.speaker, .slot(1))
-        // Over the whole word: slot0 averages (0.9 + 0.1)/2 = 0.5, slot1 (0 + 0.9)/2 = 0.45.
+        // Over the whole word: slot0 averages (1.0 + 0.2)/2 = 0.6, slot1 (0 + 0.9)/2 = 0.45.
         XCTAssertEqual(labelled[1].words.first?.speaker, .slot(0))
     }
 

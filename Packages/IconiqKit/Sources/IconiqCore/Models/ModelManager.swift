@@ -40,8 +40,16 @@ public actor ModelManager: ModelManaging {
     // MARK: - State
 
     public func state(of model: ModelID) async -> ModelState {
-        if let current = states[model], case .downloading = current {
-            return current
+        if let current = states[model] {
+            switch current {
+            case .downloading, .failed:
+                // In-flight progress and terminal failures are manager-owned;
+                // re-resolving would erase them (a failed install is, after
+                // all, also "not installed").
+                return current
+            case .unavailable, .notInstalled, .installed:
+                break
+            }
         }
         return await resolveState(for: model)
     }
