@@ -67,7 +67,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IconiqCleanupTests",
-            dependencies: ["IconiqCleanup"],
+            dependencies: ["IconiqCleanup", "IconiqCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
