@@ -13,6 +13,7 @@ public struct IconiqRootView: View {
     public var app: any AppControlling
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lessonActivity: LessonActivity?
     @State private var route: RootRoute
     @State private var initialSheet: SheetKind = .none
 
@@ -66,6 +67,13 @@ public struct IconiqRootView: View {
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: route)
         .transformEnvironment(\.dynamicTypeSize) { if largeText { $0 = .accessibility2 } }
+        .environment(\.lessonActivity, app.live?.notesStatus == .updating ? .notes : lessonActivity)
+        .task {
+            guard let controller = app as? AppController else { return }
+            for await activity in await controller.lessonActivities() {
+                lessonActivity = activity
+            }
+        }
         .preferredColorScheme(.dark)
     }
 }

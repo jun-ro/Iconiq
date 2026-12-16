@@ -30,6 +30,16 @@ final class IconiqUITests: XCTestCase {
         XCTAssertEqual(WordStyler.segmentOpacity(isCurrent: false, containsOtherSpeaker: true, focused: true), 0.32)
     }
 
+    func testFinishNeedsOneContinuousHalfSecond() {
+        var hold = HoldController()
+        hold.begin()
+        XCTAssertEqual(hold.update(dt: 0.45), .none)
+        XCTAssertEqual(hold.end(), .cancelled)
+        hold.begin()
+        XCTAssertEqual(hold.update(dt: 0.1), .none)
+        XCTAssertEqual(hold.update(dt: 0.4), .finished)
+    }
+
     func testHoldReachesFinishAfterDuration() {
         var hold = HoldController()
         hold.begin()

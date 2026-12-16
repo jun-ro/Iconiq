@@ -3,7 +3,45 @@ import IconiqCore
 
 enum SheetKind: Equatable { case none, voice, notes }
 
+extension EnvironmentValues {
+    @Entry var lessonActivity: LessonActivity? = nil
+}
+
+private struct LessonIndicator: View {
+    let activity: LessonActivity
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var label: String {
+        switch activity {
+        case .notes: return "Writing notes"
+        case .planning: return "Planning video"
+        case .video(let done, let total): return total > 0 ? "Video \(done)/\(total)" : "Making video"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if case .video(let done, let total) = activity, done > 0, total > 0 {
+                ZStack {
+                    Circle().stroke(IQ.orange.opacity(0.22), lineWidth: 3)
+                    Circle().trim(from: 0, to: min(1, CGFloat(done) / CGFloat(total)))
+                        .stroke(IQ.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: done)
+                }
+                .frame(width: 13, height: 13)
+            } else {
+                ProgressView().controlSize(.mini).tint(IQ.orange)
+            }
+            Text(label).font(IQ.captionBold).monospacedDigit().foregroundStyle(IQ.orange)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+    }
+}
+
 struct TopBarView: View {
+    @Environment(\.lessonActivity) private var activity
     var leftSystem: String?
     var leftLabel: String?
     var onLeft: (() -> Void)?
@@ -22,9 +60,13 @@ struct TopBarView: View {
 
             VStack(spacing: 0) {
                 Text(title).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(IQ.cream).lineLimit(1)
-                if !subtitle.isEmpty {
-                    Text(subtitle).font(IQ.captionBold).foregroundStyle(IQ.muted).monospacedDigit()
+                HStack(spacing: 8) {
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(IQ.captionBold).foregroundStyle(IQ.muted).monospacedDigit()
+                    }
+                    if let activity { LessonIndicator(activity: activity) }
                 }
+                .lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
 

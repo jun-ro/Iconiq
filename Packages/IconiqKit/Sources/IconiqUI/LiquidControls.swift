@@ -111,21 +111,22 @@ struct LiquidControls: View {
     }
 
     private func beginHold() {
+        let start = ProcessInfo.processInfo.systemUptime
         hold.begin()
         impact(.medium)
         holdTask?.cancel()
         holdTask = Task { @MainActor in
-            var last = Date()
+            var last = start
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 33_000_000)
-                let now = Date()
-                let dt = min(0.05, now.timeIntervalSince(last)); last = now
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = now - last
+                last = now
                 switch hold.update(dt: dt) {
                 case .finished:
                     impact(.heavy)
                     finishedHold = true
                     onFinish()
-                    hold.reset()
                     holdTask = nil
                     return
                 default: break
@@ -151,7 +152,7 @@ struct LiquidControls: View {
         holdTask = Task { @MainActor in
             var last = Date()
             while hold.progress > 0 && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 33_000_000)
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 let now = Date()
                 _ = hold.update(dt: min(0.05, now.timeIntervalSince(last))); last = now
             }

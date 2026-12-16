@@ -84,6 +84,10 @@ public final class AppController: AppControlling {
         await updateSyncedSessions()
     }
 
+    public func lessonActivities() async -> AsyncStream<LessonActivity?> {
+        await finisher.activities()
+    }
+
     public func startSession() async throws {
         guard live == nil, !isStarting else { throw CoordinatorError.sessionAlreadyLive }
         let now = deps.clock.now()

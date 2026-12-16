@@ -93,6 +93,7 @@ struct HoldController {
     private(set) var didFinish = false
 
     mutating func begin() {
+        progress = 0
         isHolding = true
         holdDuration = 0
         didFinish = false
@@ -109,7 +110,7 @@ struct HoldController {
                 return .finished
             }
         } else if progress > 0 {
-            progress = max(0, progress - dt * 4)
+            progress = max(0, progress - dt * 6)
         }
         return .none
     }
@@ -129,7 +130,7 @@ struct HoldController {
 }
 
 enum IQHold {
-    static let duration: Double = 0.8
+    static let duration: Double = 0.5
     static let quickTap: Double = 0.3
 }
 

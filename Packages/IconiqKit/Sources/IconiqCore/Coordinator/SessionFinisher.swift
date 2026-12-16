@@ -1,5 +1,11 @@
 import Foundation
 
+public enum LessonActivity: Equatable, Sendable {
+    case notes
+    case planning
+    case video(completed: Int, total: Int)
+}
+
 /// Something about a finished session changed while its screen may be open.
 public enum SessionChange: Sendable {
     case media(MediaStage)
@@ -27,6 +33,33 @@ public actor SessionFinisher {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var stages: [UUID: MediaStage] = [:]
     private var notesErrors: [UUID: LLMError] = [:]
+    private var activity: [UUID: LessonActivity] = [:]
+    private var observers: [UUID: AsyncStream<LessonActivity?>.Continuation] = [:]
+
+    var currentActivity: LessonActivity? {
+        // Only one video renders at once. Prefer its measurable progress.
+        activity.values.first { if case .video = $0 { return true }; return false }
+            ?? activity.values.first
+    }
+
+    func activities() -> AsyncStream<LessonActivity?> {
+        let token = UUID()
+        let (stream, continuation) = AsyncStream<LessonActivity?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        observers[token] = continuation
+        continuation.yield(currentActivity)
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(token) }
+        }
+        return stream
+    }
+
+    private func removeObserver(_ token: UUID) { observers[token] = nil }
+
+    private func setActivity(_ value: LessonActivity?, for id: UUID) {
+        activity[id] = value
+        for observer in observers.values { observer.yield(currentActivity) }
+    }
+
     private var producing: Set<UUID> = []
     private var deferredMedia: Set<UUID> = []
     private var recording: Set<UUID> = []
@@ -202,6 +235,8 @@ public actor SessionFinisher {
                 await commit(meta)
             } else if await deps.provider.hasKey() {
                 do {
+                    setActivity(.notes, for: id)
+                    defer { setActivity(nil, for: id) }
                     let finalNotes = try await deps.notes.finalize(
                         session: id, transcript: transcript, focusedSlot: meta.focusedSlot
                     )
@@ -249,13 +284,22 @@ public actor SessionFinisher {
             return
         }
         producing.insert(id)
-        defer { producing.remove(id) }
+        defer {
+            producing.remove(id)
+            setActivity(nil, for: id)
+        }
         if !recording.isEmpty {
             deferredMedia.insert(id)
             await deps.media.cancel(session: id)
         }
         var last: MediaStage?
         for await stage in stream {
+            switch stage {
+            case .planning: setActivity(.planning, for: id)
+            case .narrating(let done, let total), .rendering(let done, let total):
+                setActivity(.video(completed: done, total: total), for: id)
+            case .finished, .failed, .paused: setActivity(nil, for: id)
+            }
             last = stage
             stages[id] = stage
             send(.media(stage), for: id)

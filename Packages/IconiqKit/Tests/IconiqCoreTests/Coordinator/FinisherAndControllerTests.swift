@@ -92,8 +92,12 @@ final class FinisherAndControllerTests: XCTestCase {
             if case .planning = await finisher.mediaStage(for: meta.id) { return true }
             return false
         }
+        let planning = await finisher.currentActivity
+        XCTAssertEqual(planning, .planning)
         await finisher.beginRecording(lecture)
         await job.value
+        let paused = await finisher.currentActivity
+        XCTAssertNil(paused)
         let cancelled = await world.media.cancelledIDs
         XCTAssertEqual(cancelled, [meta.id])
         await finisher.continueSession(meta.id, forceMedia: true)
@@ -153,6 +157,8 @@ final class FinisherAndControllerTests: XCTestCase {
         let finisher = SessionFinisher(deps: world.deps)
         let task = Task { await finisher.continueSession(meta.id) }
         await waitUntil("finalize entered") { await world.notes.finalizeCalls == 1 }
+        let activity = await finisher.currentActivity
+        XCTAssertEqual(activity, .notes)
         // "Kill" the run: cancel, then let the gated call observe cancellation.
         let cancelling = Task { await finisher.cancel(meta.id) }
         for _ in 0..<100 { await Task.yield() }

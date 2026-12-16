@@ -32,11 +32,27 @@ struct FinishedView: View {
                         .onTapGesture { titleText = detail.meta.title; renaming = true }
                         .accessibilityAction(named: Text("Rename")) { titleText = detail.meta.title; renaming = true }
                         .overlay(alignment: .trailing) { shareButton }
-                    lessonPlayer
-                    if case .finished(let result) = detail.media, result.videoFileName != nil {
-                        Text("Play lesson  \(IQFormat.durationWords(result.videoDuration))")
-                            .font(IQ.captionBold).foregroundStyle(IQ.cream)
-                            .padding(.top, 8)
+                    Button(action: onRecorder) {
+                        CircleView(level: 0.22, hot: true, time: 8.4, reduceTransparency: false)
+                            .frame(width: 236, height: 236)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(app.live == nil ? "Back to recorder" : "Return to recording")
+                    if let player {
+                        VideoPlayer(player: player)
+                            .frame(height: 236)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .padding(.horizontal, 24)
+                            .accessibilityLabel("Lesson video")
+                    } else if case .finished(let result) = detail.media, result.videoFileName != nil {
+                        Button(action: playTapped) {
+                            Label("Play lesson  \(IQFormat.durationWords(result.videoDuration))", systemImage: "play.fill")
+                                .font(IQ.captionBold).foregroundStyle(IQ.cream)
+                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .background(IQ.raised, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                     if let videoMessage {
                         Text(videoMessage).font(IQ.captionBold).foregroundStyle(IQ.orange).padding(.top, 4)
@@ -45,18 +61,6 @@ struct FinishedView: View {
                     tabContent.padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 28)
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button(action: onRecorder) {
-                Label(app.live == nil ? "Back to recorder" : "Return to recording", systemImage: "waveform")
-                    .font(IQ.captionBold).foregroundStyle(IQ.cream)
-                    .padding(.horizontal, 18).frame(minHeight: 44)
-                    .background(IQ.raised, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(IQ.bg)
         }
         .alert("Rename session", isPresented: $renaming) {
             TextField("Title", text: $titleText)
@@ -99,35 +103,6 @@ struct FinishedView: View {
             speakerName(for: segment).map { "\($0): \(segment.text)" } ?? segment.text
         }.joined(separator: "\n")
         return out
-    }
-
-    @ViewBuilder
-    private var lessonPlayer: some View {
-        if let player {
-            VideoPlayer(player: player)
-                .frame(height: 236)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .padding(.horizontal, 24)
-                .accessibilityLabel("Lesson video")
-        } else {
-            ZStack {
-                CircleView(level: 0.22, hot: true, time: 8.4, reduceTransparency: false)
-                    .frame(width: 236, height: 236)
-                if hasVideo { PlayGlyph(size: 64) }
-            }
-            .frame(width: 236, height: 236)
-            .contentShape(Circle())
-            .onTapGesture { if hasVideo { playTapped() } }
-            .accessibilityElement()
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Play lesson")
-            .accessibilityHidden(!hasVideo)
-        }
-    }
-
-    private var hasVideo: Bool {
-        guard case .finished(let result) = detail.media else { return false }
-        return result.videoFileName != nil
     }
 
     private var videoURL: URL? {
