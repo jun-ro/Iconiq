@@ -477,7 +477,7 @@ struct RecordingView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Please let only this person speak.").font(IQ.rowTitle).foregroundStyle(IQ.cream)
                     ProgressView(value: progress).tint(IQ.orange).accessibilityLabel("Listening for one voice")
-                    Text("Listening for three seconds of clear speech…").font(IQ.caption).foregroundStyle(IQ.muted)
+                    Text("Speak naturally. Short pauses are fine.").font(IQ.caption).foregroundStyle(IQ.muted)
                 }
                 Button("Cancel") { session.cancelVoiceLock() }
                     .font(IQ.captionBold).foregroundStyle(IQ.orange)

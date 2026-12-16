@@ -270,10 +270,31 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertNil(lock.consume(frames(500, 300, 0, 0)))
         XCTAssertNil(lock.consume(frames(800, 200, 0.95, 0)))
         XCTAssertNil(lock.consume(frames(800, 200, 0.95, 0)))
-        XCTAssertNil(lock.consume(frames(1000, 10, 0.9, 0.8)))
-        XCTAssertNil(lock.consume(frames(1010, 200, 0.95, 0)))
-        XCTAssertNil(lock.consume(frames(1210, 299, 0.1, 0.9)))
-        XCTAssertEqual(lock.consume(frames(1509, 1, 0.1, 0.9)), 1)
+        // Sustained overlap leaves less than three seconds of clean audio in five.
+        XCTAssertNil(lock.consume(frames(1000, 210, 0.9, 0.8)))
+        XCTAssertNil(lock.consume(frames(1210, 200, 0.95, 0)))
+        XCTAssertNil(lock.consume(frames(1410, 299, 0.1, 0.9)))
+        XCTAssertEqual(lock.consume(frames(1709, 1, 0.1, 0.9)), 1)
+    }
+
+    func testVoiceLockToleratesPausesAndExcludesOtherSpeakers() {
+        var lock = VoiceLock(start: 0)
+        func frames(_ start: Int, _ count: Int, _ a: Float, _ b: Float) -> SpeakerFrames {
+            SpeakerFrames(firstFrame: start, slotCount: 2,
+                          probabilities: Array(repeating: [a, b], count: count).flatMap { $0 })
+        }
+        XCTAssertNil(lock.consume(frames(0, 150, 0.9, 0.1)))
+        XCTAssertNil(lock.consume(frames(150, 120, 0, 0)))
+        XCTAssertNil(lock.consume(frames(270, 10, 0.9, 0.8)))
+        XCTAssertNil(lock.consume(frames(280, 30, 0.1, 0.95)))
+        XCTAssertNil(lock.consume(frames(310, 149, 0.9, 0.1)))
+        XCTAssertEqual(lock.consume(frames(459, 1, 0.9, 0.1)), 0)
+        XCTAssertEqual(lock.cleanFrames, Array(0..<150) + Array(310..<460))
+
+        var mixed = VoiceLock(start: 0)
+        XCTAssertNil(mixed.consume(frames(0, 150, 0.9, 0)))
+        XCTAssertNil(mixed.consume(frames(150, 100, 0, 0.9)))
+        XCTAssertNil(mixed.consume(frames(250, 150, 0.9, 0)))
     }
 
     func testManualVoiceLockCanCancelAndRememberWithoutTranscript() async throws {

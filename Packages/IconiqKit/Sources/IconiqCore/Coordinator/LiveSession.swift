@@ -144,8 +144,9 @@ actor EngineBox {
 /// A manual lock counts only fresh, unambiguous 10 ms speaker frames.
 struct VoiceLock {
     private var nextFrame: Int
-    private var candidate: Int?
-    private var quietFrames = 0
+    // Five seconds of evidence. Only confident single-speaker frames enter the sample.
+    private static let window = 500
+    private var history: [(frame: Int, slot: Int)] = []
     private(set) var cleanFrames: [Int] = []
     static let required = 300
 
@@ -153,18 +154,14 @@ struct VoiceLock {
         nextFrame = Int(ceil(start / SpeakerFrames.frameDuration))
     }
 
-    private mutating func reset() {
-        candidate = nil
-        quietFrames = 0
-        cleanFrames.removeAll(keepingCapacity: true)
-    }
-
     mutating func consume(_ frames: SpeakerFrames) -> Int? {
         guard frames.slotCount > 0 else { return nil }
-        if frames.firstFrame > nextFrame { reset() }
+        let cutoff = frames.firstFrame + frames.frameCount - Self.window
+        guard cutoff + Self.window > nextFrame else { return nil }
+        history.removeAll { $0.frame < cutoff }
         for row in 0..<frames.frameCount {
             let index = frames.firstFrame + row
-            guard index >= nextFrame else { continue }
+            guard index >= nextFrame, index >= cutoff else { continue }
             nextFrame = index + 1
             var winner: Int?
             var strongest: Float = 0
@@ -179,16 +176,29 @@ struct VoiceLock {
                     runnerUp = max(runnerUp, value)
                 }
             }
-            guard let winner, strongest >= 0.7, runnerUp < 0.3 else {
-                quietFrames += 1
-                if quietFrames > 75 || runnerUp >= 0.5 { reset() }
-                continue
+            if let winner, strongest >= 0.7, runnerUp < 0.3 {
+                history.append((index, winner))
             }
-            if candidate != winner { reset() }
-            candidate = winner
-            quietFrames = 0
-            cleanFrames.append(index)
-            if cleanFrames.count == Self.required { return winner }
+        }
+
+        cleanFrames.removeAll(keepingCapacity: true)
+        var counts: [Int: Int] = [:]
+        for sample in history { counts[sample.slot, default: 0] += 1 }
+        guard let dominant = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+
+        // Tolerate a brief interjection but never splice another voice into the clip.
+        var otherFrames = 0
+        for sample in history.reversed() {
+            if sample.slot == dominant {
+                cleanFrames.append(sample.frame)
+                if cleanFrames.count == Self.required {
+                    cleanFrames.reverse()
+                    return dominant
+                }
+            } else {
+                otherFrames += 1
+                if otherFrames > 35 { break }
+            }
         }
         return nil
     }
