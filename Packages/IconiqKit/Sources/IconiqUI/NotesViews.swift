@@ -40,6 +40,9 @@ struct NotesContentView: View {
 
 /// Sheet body used by both the live-notes sheet and the finished-notes tab.
 struct SheetShell<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.25)))
+    private var pull: CGFloat = 0
     var onClose: () -> Void
     @ViewBuilder var content: () -> Content
 
@@ -47,23 +50,33 @@ struct SheetShell<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             CrumbleEdgeView(sheetColor: IQ.surface)
             VStack(alignment: .leading, spacing: 0) {
-                Button(action: onClose) {
-                    Capsule().fill(IQ.grabber).frame(width: 44, height: 6)
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .frame(height: 20)
-                }
-                .buttonStyle(.plain)
-                .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { value in
-                    if value.translation.height > 40 { onClose() }
-                })
-                .accessibilityLabel("Close")
+                Capsule().fill(IQ.grabber).frame(width: 44, height: 6)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 4)
+                        .updating($pull) { value, offset, transaction in
+                            transaction.animation = nil
+                            offset = max(0, value.translation.height)
+                        }
+                        .onEnded { value in
+                            if value.translation.height > 90 ||
+                                (value.translation.height > 16 && value.predictedEndTranslation.height > 150) {
+                                onClose()
+                            }
+                        })
+                    .onTapGesture(perform: onClose)
+                    .accessibilityElement()
+                    .accessibilityLabel("Close")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { onClose() }
                 content()
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 24)
             .background(IQ.surface)
         }
+        .offset(y: pull)
+        .transaction { if reduceMotion { $0.animation = nil } }
     }
 }
 

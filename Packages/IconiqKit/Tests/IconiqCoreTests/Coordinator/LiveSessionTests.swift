@@ -177,6 +177,23 @@ final class LiveSessionTests: XCTestCase {
         await live.finish()
     }
 
+    func testRapidToggleKeepsLastPause() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        let capture = world.captures.at(0)
+        live.pause()
+        live.resume()
+        XCTAssertEqual(live.status, .recording)
+        live.pause()
+        XCTAssertEqual(live.status, .paused)
+        await live.finish()
+        XCTAssertEqual(capture.pauseCalls, 2)
+        XCTAssertEqual(capture.resumeCalls, 0)
+    }
+
     func testInterruptionPauseAndRouteChangeKeepSampleTime() async throws {
         let world = World()
         let meta = SessionMeta(title: "Lecture", engine: .nemotron)

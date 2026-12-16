@@ -77,13 +77,16 @@ struct RecordingView: View {
 
             if sheet != .none {
                 Color.black.opacity(0.35).ignoresSafeArea()
+                    .transition(.opacity)
+                    .zIndex(1)
                     .onTapGesture { sheet = .none }
                 sheetView
+                    .zIndex(2)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom))
             }
         }
         .onAppear { if sheet == .none { sheet = initialSheet } }
-        .animation(reduceMotion ? nil : IQ.fade, value: sheet)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: sheet)
         .onChange(of: sheet) { _, _ in voiceMessage = nil }
         .alert("Name this voice", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
                presenting: naming) { speaker in
@@ -144,6 +147,8 @@ struct RecordingView: View {
         ZStack(alignment: .bottom) {
             if isLive || isPaused {
                 visualizer(live: live, heat: heat)
+                    .transaction { $0.animation = nil }
+                    .allowsHitTesting(false)
             }
             VStack(spacing: 0) {
                 TopBarView(leftSystem: "line.3.horizontal", leftLabel: "Sessions", onLeft: onOpenSessions,

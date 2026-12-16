@@ -43,6 +43,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
     private var started = false
     private var userPaused = false
     private var interrupted = false
+    private var canRestartPausedEngine = false
     private var restartPending = false
     private var clock = SampleClock()
     private var samplesSinceLevel = 0
@@ -105,10 +106,12 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
 
     public func pause() async {
         lock.lock()
+        guard !userPaused else { lock.unlock(); return }
+        canRestartPausedEngine = !interrupted && engine.isRunning
         userPaused = true
         let engine = self.engine
         lock.unlock()
-        engine.stop()
+        engine.pause()
     }
 
     public func resume() async throws {
@@ -119,9 +122,21 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             lock.unlock()
             throw SpeechError.engineUnavailable
         }
+        let pausedEngine = canRestartPausedEngine && !interrupted ? engine : nil
+        canRestartPausedEngine = false
         userPaused = false
         interrupted = false
         lock.unlock()
+        // Keep the input tap and prepared graph for ordinary pauses.
+        if let pausedEngine {
+            do {
+                try pausedEngine.start()
+                return
+            } catch {
+                // A route change can invalidate the graph before its notification arrives.
+                pausedEngine.stop()
+            }
+        }
         do {
             try configureSession()
             try startEngine()
@@ -426,6 +441,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
         @unknown default: label = "unknown(\(reasonRaw))"
         }
         lock.lock()
+        canRestartPausedEngine = false
         let continuation = self.continuation
         lock.unlock()
         _ = continuation?.yield(.routeChanged(label))
@@ -438,6 +454,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
             lock.unlock()
             return
         }
+        canRestartPausedEngine = false
         let continuation = self.continuation
         lock.unlock()
         _ = continuation?.yield(.routeChanged("engineConfigurationChange"))
@@ -446,6 +463,7 @@ public final class MicrophoneCapture: AudioCapturing, @unchecked Sendable {
 
     private func handleMediaServicesReset() {
         lock.lock()
+        canRestartPausedEngine = false
         let continuation = self.continuation
         lock.unlock()
         _ = continuation?.yield(.routeChanged("mediaServicesReset"))

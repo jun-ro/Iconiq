@@ -256,6 +256,8 @@ public final class LiveSession: LiveSessionControlling {
     /// Every recorded sample went through the engine or is marked as a gap.
     private var captureDrained = false
     private var userPaused = false
+    private var captureChange: Task<Void, Never>?
+    private var changeID = 0
     private var started = false
 
     private var speechGeneration = 0
@@ -391,24 +393,29 @@ public final class LiveSession: LiveSessionControlling {
         guard status == .recording || status == .interrupted, !isDiscarded, !isFinishing else { return }
         userPaused = true
         status = .paused
-        let capture = self.capture
-        Task { await capture?.pause() }
+        changeID += 1
+        let previous = captureChange
+        captureChange = Task { [capture] in
+            await previous?.value
+            await capture?.pause()
+        }
     }
 
     public func resume() {
-        guard (userPaused || status == .paused || status == .interrupted), !isDiscarded, !isFinishing else { return }
+        guard status == .paused || status == .interrupted, !isDiscarded, !isFinishing else { return }
         userPaused = false
-        let capture = self.capture
-        Task { [weak self] in
+        status = .recording
+        changeID += 1
+        // Let the control accept another tap immediately, but run hardware changes in order.
+        let previous = captureChange
+        captureChange = Task { [weak self, capture, changeID] in
+            await previous?.value
+            guard let self, self.changeID == changeID, !self.isDiscarded, !self.isFinishing else { return }
             do {
                 try await capture?.resume()
-                guard let self, !self.isDiscarded, !self.isFinishing else { return }
-                if self.status == .paused || self.status == .interrupted { self.status = .recording }
             } catch {
-                // Usually a call still holds the microphone. The session is
-                // fine and can try again, so this is not a failure.
-                guard let self, !self.isDiscarded, !self.isFinishing else { return }
-                self.status = .interrupted
+                guard self.changeID == changeID, !self.isDiscarded, !self.isFinishing else { return }
+                if self.status == .recording { self.status = .interrupted }
             }
         }
     }
@@ -1144,6 +1151,7 @@ public final class LiveSession: LiveSessionControlling {
         // Order matters: all captured audio reaches the queues, then the
         // engines, and only then are the engines asked for their last words.
         // Each wait has a limit; what misses it is filled from the safety audio.
+        await captureChange?.value
         await capture?.stop()
         if let task = captureTask, await !completes(within: 5, { await task.value }) {
             openGap(at: lastSettledEnd)
@@ -1260,6 +1268,7 @@ public final class LiveSession: LiveSessionControlling {
         writerTask?.cancel()
         metaSaveTask?.cancel()
 
+        await captureChange?.value
         await capture?.stop()
         _ = await box.setEngine(nil)
         _ = await box.setTracker(nil)

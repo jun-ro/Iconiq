@@ -267,18 +267,32 @@ struct SettingsView: View {
     }
 
     private var engineRow: some View {
-        IQRow {
-            IQRowText(title: "Speech engine",
-                      message: app.preferredEngine == .nemotron ? "Nemotron (default) — about 600 MB download" : "Apple Speech — manual choice")
-            Spacer()
+        choice("Speech engine", value: app.preferredEngine == .nemotron ? "Nemotron" : "Apple Speech") {
             Picker("Speech engine", selection: Binding(get: { app.preferredEngine }, set: { app.preferredEngine = $0 })) {
-                Text("Apple").tag(SpeechEngineID.apple)
-                Text("Nemotron").tag(SpeechEngineID.nemotron)
+                Text("Apple Speech").tag(SpeechEngineID.apple)
+                Text("Nemotron · 600 MB").tag(SpeechEngineID.nemotron)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 150)
-            .accessibilityLabel("Speech engine")
         }
+    }
+
+    private func choice<Options: View>(_ title: String, value: String,
+                                       @ViewBuilder options: () -> Options) -> some View {
+        Menu {
+            options()
+        } label: {
+            IQRow {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(IQ.captionBold).foregroundStyle(IQ.muted)
+                    Text(value).font(IQ.rowTitle).foregroundStyle(IQ.cream)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(IQ.captionBold).foregroundStyle(IQ.orange)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 
     // MARK: Provider
@@ -290,13 +304,15 @@ struct SettingsView: View {
             .font(IQ.captionBold).foregroundStyle(IQ.softInk)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("Privacy. \(ProviderDefaults.displayName(for: settings.preset)) will receive transcript text to make your notes.")
-        Picker("Provider", selection: Binding(get: { settings.preset }, set: { settings.selectPreset($0) })) {
-            ForEach(ProviderDefaults.order, id: \.self) { p in
-                Text(ProviderDefaults.displayName(for: p)).tag(p)
+        choice("Provider", value: ProviderDefaults.displayName(for: settings.preset)) {
+            Picker("Provider", selection: Binding(get: { settings.preset }, set: {
+                if settings.preset != $0 { settings.selectPreset($0) }
+            })) {
+                ForEach(ProviderDefaults.order, id: \.self) { p in
+                    Text(ProviderDefaults.displayName(for: p)).tag(p)
+                }
             }
         }
-        .pickerStyle(.segmented)
-        .accessibilityLabel("Notes provider")
         if settings.preset == .openCodeGo {
             Text("OpenCode Go is meant for coding tools and may refuse lecture notes. If that happens, switch provider here.")
                 .font(IQ.caption).foregroundStyle(IQ.muted)
@@ -304,7 +320,7 @@ struct SettingsView: View {
         fieldRow(title: "Base URL", text: $settings.baseURLText, prompt: "https://…")
         modelPickerRow
         fieldRow(title: "API key", text: $settings.apiKey,
-                 prompt: settings.hasKey ? "Saved in your Keychain — paste to replace" : "Paste your key", secure: true)
+                 prompt: settings.hasKey ? "Saved · Paste to replace" : "Paste your key", secure: true)
         HStack(spacing: 10) {
             Button("Save provider") { Task { await settings.saveProvider(app: app) } }
                 .font(IQ.captionBold).padding(.horizontal, 14).padding(.vertical, 9)
@@ -331,20 +347,14 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var modelPickerRow: some View {
-        IQRow {
-            IQRowText(title: "Model", message: settings.modelOptions.isEmpty ? settings.model : nil)
-            Spacer()
-            if settings.modelOptions.isEmpty {
-                TextField("Model", text: $settings.model)
-                    .font(IQ.body).foregroundStyle(IQ.cream)
-                    .frame(width: 150)
-                    .accessibilityLabel("Model")
-            } else {
+        if settings.modelOptions.isEmpty {
+            fieldRow(title: "Model", text: $settings.model, prompt: "Model ID")
+        } else {
+            let models = settings.pickerModels
+            choice("Model", value: models.first(where: { $0.id == settings.model })?.name ?? settings.model) {
                 Picker("Model", selection: $settings.model) {
-                    ForEach(settings.pickerModels) { m in Text(m.name).tag(m.id) }
+                    ForEach(models) { m in Text(m.name).tag(m.id) }
                 }
-                .frame(width: 190)
-                .accessibilityLabel("Model")
             }
         }
     }
@@ -362,12 +372,18 @@ struct SettingsView: View {
     @ViewBuilder
     private func fieldRow(title: String, text: Binding<String>, prompt: String, secure: Bool = false) -> some View {
         IQRow {
-            Text(title).font(IQ.rowTitle).frame(width: 104, alignment: .leading)
-            if secure {
-                SecureField(prompt, text: text).font(IQ.body).foregroundStyle(IQ.cream)
-            } else {
-                TextField(prompt, text: text).font(IQ.body).foregroundStyle(IQ.cream)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(IQ.captionBold).foregroundStyle(IQ.muted)
+                Group {
+                    if secure {
+                        SecureField(prompt, text: text)
+                    } else {
+                        TextField(prompt, text: text, axis: .vertical)
+                    }
+                }
+                .font(IQ.body).foregroundStyle(IQ.cream)
+                .textInputAutocapitalization(.never).autocorrectionDisabled(true)
+                .accessibilityLabel(title)
             }
         }
         .accessibilityElement(children: .contain)

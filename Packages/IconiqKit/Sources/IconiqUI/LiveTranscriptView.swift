@@ -13,6 +13,9 @@ struct LiveTranscriptView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var viewportHeight: CGFloat = 0
+    @State private var distanceFromBottom: CGFloat = 0
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
@@ -30,7 +33,16 @@ struct LiveTranscriptView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
                     .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("transcript")).maxY
+                    } action: { bottom in
+                        distanceFromBottom = bottom - viewportHeight
+                        if distanceFromBottom <= 4 && !follow.isFollowing { follow.resume() }
+                    }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .coordinateSpace(name: "transcript")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
                 .mask(
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
@@ -41,7 +53,8 @@ struct LiveTranscriptView: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 6)
                         .onChanged { value in
-                            if abs(value.translation.height) > abs(value.translation.width) && follow.isFollowing {
+                            if live, !segments.isEmpty, viewportHeight > 0, distanceFromBottom > 24,
+                               value.translation.height > max(12, abs(value.translation.width)), follow.isFollowing {
                                 follow.userScrolled()
                             }
                         }
@@ -58,7 +71,7 @@ struct LiveTranscriptView: View {
                 }
             }
 
-            if !follow.isFollowing {
+            if live && !follow.isFollowing {
                 Button { follow.resume() } label: {
                     Label("Back to live", systemImage: "arrow.down.circle.fill")
                         .font(IQ.captionBold)

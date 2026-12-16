@@ -12,6 +12,7 @@ enum RootRoute: Equatable {
 public struct IconiqRootView: View {
     public var app: any AppControlling
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var route: RootRoute
     @State private var initialSheet: SheetKind = .none
 
@@ -38,7 +39,7 @@ public struct IconiqRootView: View {
     public var body: some View {
         let stable = (app as? DemoApp) != nil
         let largeText = (app as? DemoApp)?.screen == .largetext
-        Group {
+        ZStack {
             switch route {
             case .recording:
                 RecordingView(app: app, stable: stable, initialSheet: initialSheet,
@@ -49,8 +50,12 @@ public struct IconiqRootView: View {
                 SessionsView(app: app, onClose: { route = .recording }, onOpen: { id in
                     route = app.live?.meta.id == id ? .recording : .finished(id)
                 })
+                .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                .zIndex(1)
             case .settings:
                 SettingsView(app: app, onClose: { route = .recording })
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .zIndex(1)
             case .finished(let id):
                 FinishedView(app: app, detail: app.detail(for: id), stable: stable,
                              initialTab: .notes,
@@ -58,6 +63,7 @@ public struct IconiqRootView: View {
                              onOpenSettings: { route = .settings })
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: route)
         .transformEnvironment(\.dynamicTypeSize) { if largeText { $0 = .accessibility2 } }
         .preferredColorScheme(.dark)
     }
