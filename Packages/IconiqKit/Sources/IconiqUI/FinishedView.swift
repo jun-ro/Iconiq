@@ -10,6 +10,7 @@ struct FinishedView: View {
     var stable: Bool
     var initialTab: FinishedTab = .notes
     var onBack: () -> Void
+    var onRecorder: () -> Void
     var onOpenSettings: () -> Void
 
     @State private var tab: FinishedTab = .notes
@@ -44,6 +45,18 @@ struct FinishedView: View {
                     tabContent.padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 28)
                 }
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button(action: onRecorder) {
+                Label(app.live == nil ? "Back to recorder" : "Return to recording", systemImage: "waveform")
+                    .font(IQ.captionBold).foregroundStyle(IQ.cream)
+                    .padding(.horizontal, 18).frame(minHeight: 44)
+                    .background(IQ.raised, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(IQ.bg)
         }
         .alert("Rename session", isPresented: $renaming) {
             TextField("Title", text: $titleText)
@@ -225,13 +238,17 @@ struct FinishedView: View {
             Text("Video ready · \(result.stills.count) images\(result.droppedScenes > 0 ? " · \(result.droppedScenes) scenes dropped" : "")")
                 .font(IQ.captionBold).foregroundStyle(IQ.muted)
         case .planning:
-            labelRow("Making the lesson video…")
+            labelRow("Making the lesson video. You can leave this screen.")
         case .narrating(let done, let total):
             labelRow("Narrating scene \(min(done + 1, total)) of \(total)…")
         case .rendering(let done, let total):
             labelRow("Rendering scene \(min(done + 1, total)) of \(total)…")
         case .paused:
-            actionRow("Video paused. It will carry on next time you open the app.", button: "Make media") { Task { await detail.makeMedia() } }
+            if app.live != nil {
+                Text("Video paused during recording.").font(IQ.captionBold).foregroundStyle(IQ.muted)
+            } else {
+                actionRow("Video paused.", button: "Resume") { Task { await detail.makeMedia() } }
+            }
         case .failed(let m):
             actionRow(m.isEmpty ? "The video could not be made. Your notes and transcript are safe." : m, button: "Make media") { Task { await detail.makeMedia() } }
         case nil:

@@ -372,6 +372,9 @@ actor FakeMedia: MediaProducing {
         videoFileName: "video.mp4", videoDuration: 12,
         stills: [MediaResult.Still(id: "sc1", fileName: "sc1.png", altText: "First scene.")]
     ))
+    private var held: AsyncStream<MediaStage>.Continuation?
+    private var holdNext = false
+    func holdNextVideo() { holdNext = true }
     private(set) var produceCalls = 0
     private(set) var cancelledIDs: [UUID] = []
 
@@ -379,11 +382,22 @@ actor FakeMedia: MediaProducing {
         produceCalls += 1
         let stage = self.stage
         let (stream, continuation) = AsyncStream<MediaStage>.makeStream(bufferingPolicy: .unbounded)
+        if holdNext {
+            holdNext = false
+            held = continuation
+            continuation.yield(.planning)
+            return stream
+        }
         continuation.yield(stage)
         continuation.finish()
         return stream
     }
-    func cancel(session: UUID) async { cancelledIDs.append(session) }
+    func cancel(session: UUID) async {
+        cancelledIDs.append(session)
+        held?.yield(.paused)
+        held?.finish()
+        held = nil
+    }
 }
 
 // MARK: - Voice / cleaner

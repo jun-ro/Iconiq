@@ -27,6 +27,8 @@ public actor SessionFinisher {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var stages: [UUID: MediaStage] = [:]
     private var notesErrors: [UUID: LLMError] = [:]
+    private var producing: Set<UUID> = []
+    private var deferredMedia: Set<UUID> = []
     private var recording: Set<UUID> = []
     private var watchers: [UUID: [UUID: AsyncStream<SessionChange>.Continuation]] = [:]
 
@@ -46,12 +48,24 @@ public actor SessionFinisher {
 
     /// The session being recorded looks like a crashed one on disk. While it
     /// is marked here, nothing in this actor touches it.
-    public func beginRecording(_ id: UUID) {
+    public func beginRecording(_ id: UUID) async {
         recording.insert(id)
+        // Cancellation preserves completed scenes. Don't wait for the render to unwind.
+        let active = producing
+        deferredMedia.formUnion(active)
+        for session in active {
+            await deps.media.cancel(session: session)
+        }
     }
 
     public func endRecording(_ id: UUID) {
         recording.remove(id)
+        for session in Array(deferredMedia) { resumeIfPossible(session) }
+    }
+
+    private func resumeIfPossible(_ id: UUID) {
+        guard recording.isEmpty, running[id] == nil, deferredMedia.remove(id) != nil else { return }
+        startRun(id, forceMedia: true)
     }
 
     /// Media progress and saved changes for one session, for as long as the
@@ -80,6 +94,8 @@ public actor SessionFinisher {
     /// stop, so deleting the folder afterwards cannot be undone by a late
     /// write.
     public func cancel(_ id: UUID) async {
+        deferredMedia.remove(id)
+        producing.remove(id)
         let task = running[id]
         task?.cancel()
         await deps.media.cancel(session: id)
@@ -97,17 +113,23 @@ public actor SessionFinisher {
             // one it waited for already finished the session.
             if let meta = try? await deps.store.load(id), meta.phase == .ready { return }
         }
+        await startRun(id, forceMedia: forceMedia).value
+    }
+
+    @discardableResult
+    private func startRun(_ id: UUID, forceMedia: Bool) -> Task<Void, Never> {
         let task = Task {
             await self.perform(id, forceMedia: forceMedia)
             self.runEnded(id)
         }
         running[id] = task
-        await task.value
+        return task
     }
 
     /// Runs inside the task itself, so `running` is clear before any waiter resumes.
     private func runEnded(_ id: UUID) {
         running[id] = nil
+        resumeIfPossible(id)
         send(.saved, for: id)
     }
 
@@ -203,25 +225,48 @@ public actor SessionFinisher {
 
         // 4. Media.
         // Not during a lecture: rendering heats the phone and slows speech.
-        if meta.phase == .needsMedia, forceMedia || (deps.autoMakeMedia && recording.isEmpty) {
-            let stream = await deps.media.produce(session: id)
-            var last: MediaStage?
-            for await stage in stream {
-                last = stage
-                stages[id] = stage
-                send(.media(stage), for: id)
-                if Task.isCancelled { break }
-            }
-            if Task.isCancelled { return }
-            if case .finished = last {
-                meta.phase = .ready
-                await commit(meta)
+        if meta.phase == .needsMedia, forceMedia || deps.autoMakeMedia {
+            guard !Task.isCancelled else { return }
+            if recording.isEmpty {
+                await render(&meta)
+            } else {
+                deferredMedia.insert(id)
+                stages[id] = .paused
+                send(.media(.paused), for: id)
             }
         }
 
-        // 5. Sync (best effort; failures stay visible in sync status and the
-        //    next launch retries).
+        guard !Task.isCancelled else { return }
+        // 5. Sync saved work even if the video is waiting for a recording.
         await deps.sync.syncNow()
+    }
+
+    private func render(_ meta: inout SessionMeta) async {
+        let id = meta.id
+        let stream = await deps.media.produce(session: id)
+        guard !Task.isCancelled else {
+            await deps.media.cancel(session: id)
+            return
+        }
+        producing.insert(id)
+        defer { producing.remove(id) }
+        if !recording.isEmpty {
+            deferredMedia.insert(id)
+            await deps.media.cancel(session: id)
+        }
+        var last: MediaStage?
+        for await stage in stream {
+            last = stage
+            stages[id] = stage
+            send(.media(stage), for: id)
+            if Task.isCancelled { break }
+        }
+        if Task.isCancelled { return }
+        if case .finished = last {
+            deferredMedia.remove(id)
+            meta.phase = .ready
+            await commit(meta)
+        }
     }
 
     /// Saves the fields this actor owns. The user may have renamed the session

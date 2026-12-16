@@ -78,6 +78,33 @@ final class FinisherAndControllerTests: XCTestCase {
         XCTAssertEqual(hoisted7, .ready)
     }
 
+    func testRecordingPreemptsVideoAndResumesAfterward() async throws {
+        let world = World()
+        let meta = try await seed(world, phase: .needsMedia,
+            segments: [TranscriptSegment(id: 0, words: [word("Done.", 0, 1)])],
+            recovery: SessionRecovery(transcriptComplete: true, lastSettledEnd: 1,
+                                      duration: 1, notesFinalized: true), duration: 1)
+        let finisher = SessionFinisher(deps: world.deps)
+        let lecture = UUID()
+        await world.media.holdNextVideo()
+        let job = Task { await finisher.continueSession(meta.id, forceMedia: true) }
+        await waitUntil("video started") {
+            if case .planning = await finisher.mediaStage(for: meta.id) { return true }
+            return false
+        }
+        await finisher.beginRecording(lecture)
+        await job.value
+        let cancelled = await world.media.cancelledIDs
+        XCTAssertEqual(cancelled, [meta.id])
+        await finisher.continueSession(meta.id, forceMedia: true)
+        let attempts = await world.media.produceCalls
+        XCTAssertEqual(attempts, 1)
+        await finisher.endRecording(lecture)
+        await waitUntil("video resumed") { (try? await world.store.load(meta.id).phase) == .ready }
+        let total = await world.media.produceCalls
+        XCTAssertEqual(total, 2)
+    }
+
     func testAutoMakeMediaOffWaitsUntilForced() async throws {
         let world = World(clean: true)
         let seg = TranscriptSegment(id: 0, words: [word("Done.", 0, 1)])

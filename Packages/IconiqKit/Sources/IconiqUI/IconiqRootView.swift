@@ -60,6 +60,7 @@ public struct IconiqRootView: View {
                 FinishedView(app: app, detail: app.detail(for: id), stable: stable,
                              initialTab: .notes,
                              onBack: { route = .sessions },
+                             onRecorder: { route = .recording },
                              onOpenSettings: { route = .settings })
             }
         }

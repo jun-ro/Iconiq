@@ -97,13 +97,15 @@ public actor MediaPipeline: MediaProducing {
 
     public func produce(session: UUID) async -> AsyncStream<MediaStage> {
         let token = UUID()
-        return AsyncStream { continuation in
+        let stream = AsyncStream<MediaStage> { continuation in
             self.continuations[session, default: [:]][token] = continuation
             continuation.onTermination = { _ in
                 Task { await self.removeContinuation(session: session, token: token) }
             }
-            Task { await self.startIfNeeded(session: session) }
         }
+        // Register before returning so an immediate pause cannot miss the job.
+        startIfNeeded(session: session)
+        return stream
     }
 
     public func cancel(session: UUID) async {
@@ -145,7 +147,7 @@ public actor MediaPipeline: MediaProducing {
         let session = waiting.removeFirst()
         cancelledSessions.remove(session)
         activeSession = session
-        activeTask = Task { await self.execute(session: session) }
+        activeTask = Task(priority: .utility) { await self.execute(session: session) }
     }
 
     // MARK: Job
