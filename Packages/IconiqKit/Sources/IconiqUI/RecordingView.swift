@@ -129,7 +129,18 @@ struct RecordingView: View {
         }
         .onAppear { if sheet == .none { sheet = initialSheet } }
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: sheet)
-        .onChange(of: sheet) { _, _ in voiceMessage = nil }
+        .onChange(of: sheet) { _, current in
+            voiceMessage = nil
+            if current != .voice { (live as? LiveSession)?.cancelVoiceLock() }
+        }
+        .onDisappear { (live as? LiveSession)?.cancelVoiceLock() }
+        .onChange(of: (live as? LiveSession)?.lockedVoice) { _, slot in
+            guard sheet == .voice, let slot,
+                  let speaker = live?.meta.speakers.first(where: { $0.slot == slot }) else { return }
+            nameText = speaker.name ?? ""
+            naming = speaker
+            voiceMessage = "Voice added. Now following this speaker."
+        }
         .alert("Name this voice", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }),
                presenting: naming) { speaker in
             TextField("Name", text: $nameText)
@@ -152,7 +163,7 @@ struct RecordingView: View {
             TopBarView(leftSystem: "line.3.horizontal", leftLabel: "Sessions", onLeft: onOpenSessions,
                        title: "Iconiq", rightSystem: "gearshape", rightLabel: "Settings", onRight: onOpenSettings)
             Spacer().frame(height: 22)
-            circleButton(level: 0.08, hot: false, size: circleSize, action: nil)
+            circleButton(session: nil, hot: false, size: circleSize, action: nil)
             Spacer().frame(height: 20)
             VStack(alignment: .leading, spacing: 7) {
                 Text("Put your phone down.").font(IQ.liveText).foregroundStyle(IQ.cream.opacity(0.38))
@@ -193,12 +204,9 @@ struct RecordingView: View {
                     .allowsHitTesting(false)
             }
             VStack(spacing: 0) {
-                TopBarView(leftSystem: "line.3.horizontal", leftLabel: "Sessions", onLeft: onOpenSessions,
-                           title: live.meta.title,
-                           subtitle: isPaused ? "Paused \(IQFormat.clock(live.elapsed))" : IQFormat.clock(live.elapsed),
-                           rightSystem: "gearshape", rightLabel: "Settings", onRight: onOpenSettings)
+                RecordingHeader(live: live, sessions: onOpenSessions, settings: onOpenSettings)
                 Spacer().frame(height: 14)
-                circleButton(level: Double(live.level), hot: focusedSpeaking || (live.meta.focusedSlot != nil && isUsingFocus(live)), size: circleSize, action: { sheet = .voice })
+                circleButton(session: live, hot: focusedSpeaking || (live.meta.focusedSlot != nil && isUsingFocus(live)), size: circleSize, action: { sheet = .voice })
                     .accessibilityLabel("Choose voice")
                 Spacer().frame(height: 12)
                 HStack {
@@ -223,7 +231,6 @@ struct RecordingView: View {
                                    focusedSlot: live.meta.focusedSlot, follow: $follow, live: isLive)
                     .frame(minHeight: 60, maxHeight: transcriptHeight)
 
-                suggestionCard(live)
 
                 Spacer(minLength: 0)
                 animated { time in
@@ -337,8 +344,8 @@ struct RecordingView: View {
     private var stableTime: Double { 8.4 }
 
     @ViewBuilder
-    private func circleButton(level: Double, hot: Bool, size: CGFloat, action: (() -> Void)?) -> some View {
-        let animated = LevelCircle(level: level, hot: hot, stable: stable, reduceMotion: reduceMotion,
+    private func circleButton(session: (any LiveSessionControlling)?, hot: Bool, size: CGFloat, action: (() -> Void)?) -> some View {
+        let animated = LevelCircle(session: session, hot: hot, stable: stable, reduceMotion: reduceMotion,
                                    reduceTransparency: reduceTransparency, size: size)
         if let action {
             Button(action: action) { animated }
@@ -398,7 +405,11 @@ struct RecordingView: View {
                 Text("This sounds like \(suggestion.voice.name).")
                     .font(IQ.bodyBold).foregroundStyle(IQ.cream)
                 HStack(spacing: 10) {
-                    Button("Use this voice") { live.answerSuggestion(accept: true) }
+                    Button("Use this voice") {
+                        live.answerSuggestion(accept: true)
+                        live.focus(on: suggestion.slot)
+                        sheet = .none
+                    }
                         .font(IQ.captionBold).padding(.horizontal, 12).padding(.vertical, 8)
                         .background(IQ.orange, in: Capsule()).foregroundStyle(IQ.orangeDark)
                     Button("Not now") { live.answerSuggestion(accept: false) }
@@ -425,7 +436,12 @@ struct RecordingView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Follow a voice").font(IQ.sheetTitle).foregroundStyle(IQ.cream)
                             Text("The full transcript is always kept.").font(IQ.caption).foregroundStyle(IQ.muted)
-                            voiceRows(live)
+                            ViewThatFits(in: .vertical) {
+                                VStack(alignment: .leading, spacing: 8) { voiceRows(live) }
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 8) { voiceRows(live) }
+                                }
+                            }
                         }
                     }
                 } else if sheet == .notes {
@@ -455,15 +471,59 @@ struct RecordingView: View {
     }
 
     @ViewBuilder
+    private func addVoice(_ session: LiveSession) -> some View {
+        if let progress = session.voiceLockProgress {
+            IQRow {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Please let only this person speak.").font(IQ.rowTitle).foregroundStyle(IQ.cream)
+                    ProgressView(value: progress).tint(IQ.orange).accessibilityLabel("Listening for one voice")
+                    Text("Listening for three seconds of clear speech…").font(IQ.caption).foregroundStyle(IQ.muted)
+                }
+                Button("Cancel") { session.cancelVoiceLock() }
+                    .font(IQ.captionBold).foregroundStyle(IQ.orange)
+            }
+        } else if session.canAddVoice {
+            Button {
+                voiceMessage = nil
+                session.startVoiceLock()
+            } label: {
+                IQRow {
+                    Label("Add new voice", systemImage: "person.badge.plus")
+                        .font(IQ.rowTitle).foregroundStyle(IQ.orange)
+                    Spacer()
+                }
+            }.buttonStyle(.plain)
+        } else {
+            Text(voiceHelp(session)).font(IQ.captionBold).foregroundStyle(IQ.muted)
+        }
+    }
+
+    private func voiceHelp(_ session: LiveSession) -> String {
+        if session.status != .recording { return "Resume recording to add a voice." }
+        switch session.speakerFocus {
+        case .off: return "Enable Voice focus in Settings before starting a lecture."
+        case .failed: return "Voice focus is unavailable. Check the speaker model in Settings."
+        case .suspended: return "Voice focus is paused while the phone cools."
+        default: return "Getting voice focus ready…"
+        }
+    }
+
+    @ViewBuilder
     private func voiceRows(_ live: any LiveSessionControlling) -> some View {
+        let session = live as? LiveSession
+        let speakers = live.meta.speakers.filter { session?.addedVoiceSlots.contains($0.slot) ?? true }
         let focused = live.meta.focusedSlot
+        if let session { addVoice(session) }
+        if session?.voiceLockProgress == nil {
+            suggestionCard(live)
+        }
         Button { live.focus(on: nil); sheet = .none } label: {
             IQRow(selected: focused == nil) {
                 IQAvatar(text: "All", selected: focused == nil)
                 IQRowText(title: "Everyone", selected: focused == nil)
             }
         }.buttonStyle(.plain).accessibilityLabel("Everyone")
-        ForEach(live.meta.speakers) { speaker in
+        ForEach(speakers) { speaker in
             let selected = focused == speaker.slot
             IQRow(selected: selected) {
                 Button { live.focus(on: speaker.slot); sheet = .none } label: {
@@ -489,9 +549,6 @@ struct RecordingView: View {
         }
         if let voiceMessage {
             Text(voiceMessage).font(IQ.captionBold).foregroundStyle(IQ.orange)
-        }
-        if live.meta.speakers.isEmpty {
-            Text("Voices appear here while the lecture runs.").font(IQ.caption).foregroundStyle(IQ.muted)
         }
     }
 
@@ -554,9 +611,25 @@ struct RecordingView: View {
     }
 }
 
+/// Keep sample-clock updates local to the header.
+private struct RecordingHeader: View {
+    let live: any LiveSessionControlling
+    let sessions: () -> Void
+    let settings: () -> Void
+
+    var body: some View {
+        let time = IQFormat.clock(live.elapsed)
+        TopBarView(leftSystem: "line.3.horizontal", leftLabel: "Sessions", onLeft: sessions,
+                   title: live.meta.title, subtitle: live.status == .paused ? "Paused \(time)" : time,
+                   rightSystem: "gearshape", rightLabel: "Settings", onRight: settings)
+    }
+}
+
 /// Circle whose internal rotation follows level; freezes for demo / Reduce Motion.
 private struct LevelCircle: View {
-    var level: Double
+    var session: (any LiveSessionControlling)?
+    private var level: Double { Double(session?.level ?? 0.08) }
+    @Environment(\.scenePhase) private var phase
     var hot: Bool
     var stable: Bool
     var reduceMotion: Bool
@@ -568,7 +641,7 @@ private struct LevelCircle: View {
             CircleView(level: level, hot: hot, time: 8.4, reduceTransparency: reduceTransparency)
                 .frame(width: size, height: size)
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: phase != .active)) { context in
                 CircleView(level: level, hot: hot, time: context.date.timeIntervalSinceReferenceDate,
                            reduceTransparency: reduceTransparency)
                     .frame(width: size, height: size)

@@ -165,10 +165,15 @@ enum VisualizerMath {
         let cx = width / 2
         let cyBottom = height * (106.0 / 200.0) // button centre in bottom-up coords approx.
         let sideBottom = height * (108.0 / 200.0)
-        if hypot(x - cx, yFromBottom - cyBottom) < 62 * scale { return true }
+        let dx = abs(x - cx)
+        let dy = yFromBottom - cyBottom
+        let centerRadius = 62 * scale
+        if dx * dx + dy * dy < centerRadius * centerRadius { return true }
         let sep = 92 * max(split, 0) * scale
-        if hypot(abs(x - cx) - sep, yFromBottom - sideBottom) < 45 * scale { return true }
-        return false
+        let sideX = dx - sep
+        let sideY = yFromBottom - sideBottom
+        let sideRadius = 45 * scale
+        return sideX * sideX + sideY * sideY < sideRadius * sideRadius
     }
 }
 

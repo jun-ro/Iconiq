@@ -21,8 +21,9 @@ struct LiveTranscriptView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                            segmentRow(segment, isCurrent: index == segments.count - 1, showPartial: index == segments.count - 1)
+                        ForEach(segments) { segment in
+                            let latest = segment.id == segments.last?.id
+                            segmentRow(segment, isCurrent: latest, showPartial: latest)
                                 .id(segment.id)
                         }
                         // The first words arrive before any segment is settled.

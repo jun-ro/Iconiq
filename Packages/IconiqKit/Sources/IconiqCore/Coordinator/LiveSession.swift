@@ -141,6 +141,59 @@ actor EngineBox {
     }
 }
 
+/// A manual lock counts only fresh, unambiguous 10 ms speaker frames.
+struct VoiceLock {
+    private var nextFrame: Int
+    private var candidate: Int?
+    private var quietFrames = 0
+    private(set) var cleanFrames: [Int] = []
+    static let required = 300
+
+    init(start: TimeInterval) {
+        nextFrame = Int(ceil(start / SpeakerFrames.frameDuration))
+    }
+
+    private mutating func reset() {
+        candidate = nil
+        quietFrames = 0
+        cleanFrames.removeAll(keepingCapacity: true)
+    }
+
+    mutating func consume(_ frames: SpeakerFrames) -> Int? {
+        guard frames.slotCount > 0 else { return nil }
+        if frames.firstFrame > nextFrame { reset() }
+        for row in 0..<frames.frameCount {
+            let index = frames.firstFrame + row
+            guard index >= nextFrame else { continue }
+            nextFrame = index + 1
+            var winner: Int?
+            var strongest: Float = 0
+            var runnerUp: Float = 0
+            for slot in 0..<frames.slotCount {
+                let value = frames.probabilities[row * frames.slotCount + slot]
+                if value > strongest {
+                    runnerUp = strongest
+                    strongest = value
+                    winner = slot
+                } else {
+                    runnerUp = max(runnerUp, value)
+                }
+            }
+            guard let winner, strongest >= 0.7, runnerUp < 0.3 else {
+                quietFrames += 1
+                if quietFrames > 75 || runnerUp >= 0.5 { reset() }
+                continue
+            }
+            if candidate != winner { reset() }
+            candidate = winner
+            quietFrames = 0
+            cleanFrames.append(index)
+            if cleanFrames.count == Self.required { return winner }
+        }
+        return nil
+    }
+}
+
 // MARK: - Audio ring buffer (bounded, for voice embeddings only)
 
 struct AudioRingBuffer: Sendable {
@@ -205,6 +258,11 @@ public final class LiveSession: LiveSessionControlling {
     /// so observers of other state are not redrawn.
     public private(set) var level: Float = 0
     public private(set) var activeSlot: Int? = nil
+    public private(set) var addedVoiceSlots: Set<Int> = []
+    public private(set) var lockedVoice: Int?
+    public private(set) var voiceLockProgress: Double?
+    @ObservationIgnored private var voiceLock: VoiceLock?
+    @ObservationIgnored private var enrollment: (slot: Int, frames: [Int])?
     public private(set) var segments: [TranscriptSegment] = []
     public private(set) var hiddenWords: [Int: Set<Int>] = [:]
     public private(set) var partialText: String = ""
@@ -376,6 +434,7 @@ public final class LiveSession: LiveSessionControlling {
         case .level(let value):
             level = min(1, max(0, value))
         case .interrupted:
+            cancelVoiceLock()
             if !userPaused, !isFinishing { status = .interrupted }
             level = 0
         case .resumed:
@@ -383,6 +442,7 @@ public final class LiveSession: LiveSessionControlling {
         case .routeChanged(let name):
             // The capture owns the route; chunk `startSample` stays
             // authoritative, so session time needs no correction here.
+            cancelVoiceLock()
             lastRouteChange = name
         }
     }
@@ -391,6 +451,7 @@ public final class LiveSession: LiveSessionControlling {
 
     public func pause() {
         guard status == .recording || status == .interrupted, !isDiscarded, !isFinishing else { return }
+        cancelVoiceLock()
         userPaused = true
         status = .paused
         changeID += 1
@@ -593,7 +654,8 @@ public final class LiveSession: LiveSessionControlling {
     private func startTracker() async {
         guard !isFinishing, !isDiscarded else { return }
         guard let tracker = deps.makeSpeakerTracker() else {
-            speakerFocus = .off
+            trackerFailed = true
+            updateSpeakerFocusStatus()
             return
         }
         let stream: AsyncThrowingStream<SpeakerFrames, Error>
@@ -636,6 +698,20 @@ public final class LiveSession: LiveSessionControlling {
 
     private func handleFrames(_ frames: SpeakerFrames, generation: Int) async {
         guard generation == trackerGeneration, !isDiscarded else { return }
+        if voiceLock != nil, status == .recording, trackerActive {
+            if let slot = voiceLock?.consume(frames), let lock = voiceLock {
+                enrollment = (slot, lock.cleanFrames)
+                cancelVoiceLock()
+                addedVoiceSlots.insert(slot)
+                if !meta.speakers.contains(where: { $0.slot == slot }) {
+                    meta.speakers.append(SessionSpeaker(slot: slot))
+                }
+                focus(on: slot)
+                lockedVoice = slot
+            } else if let lock = voiceLock {
+                voiceLockProgress = Double(lock.cleanFrames.count) / Double(VoiceLock.required)
+            }
+        }
         let output = await pipeline.addFrames(frames)
         activeSlot = output.activeSlot
         await handlePipelineOutput(output)
@@ -697,6 +773,7 @@ public final class LiveSession: LiveSessionControlling {
     }
 
     private func updateSpeakerFocusStatus() {
+        if !trackerActive { cancelVoiceLock() }
         if trackerFailed {
             speakerFocus = .failed
         } else if trackerThermalSuspended {
@@ -898,14 +975,16 @@ public final class LiveSession: LiveSessionControlling {
 
     private func updateSpeakers(heard: [Int: TimeInterval]) {
         guard !heard.isEmpty else { return }
+        var speakers = meta.speakers
         for (slot, seconds) in heard {
-            if let index = meta.speakers.firstIndex(where: { $0.slot == slot }) {
-                meta.speakers[index].heardSeconds = seconds
+            if let index = speakers.firstIndex(where: { $0.slot == slot }) {
+                speakers[index].heardSeconds = seconds
             } else {
-                meta.speakers.append(SessionSpeaker(slot: slot, heardSeconds: seconds))
+                speakers.append(SessionSpeaker(slot: slot, heardSeconds: seconds))
             }
         }
-        meta.speakers.sort { $0.slot < $1.slot }
+        if speakers.count != meta.speakers.count { speakers.sort { $0.slot < $1.slot } }
+        if speakers != meta.speakers { meta.speakers = speakers }
     }
 
     private func pruneRecentSegments() {
@@ -1009,6 +1088,22 @@ public final class LiveSession: LiveSessionControlling {
 
     // MARK: Focus, rename, voices
 
+    public var canAddVoice: Bool {
+        trackerActive && status == .recording && !isDiscarded && !isFinishing
+    }
+
+    public func startVoiceLock() {
+        guard canAddVoice else { return }
+        lockedVoice = nil
+        voiceLock = VoiceLock(start: elapsed)
+        voiceLockProgress = 0
+    }
+
+    public func cancelVoiceLock() {
+        voiceLock = nil
+        voiceLockProgress = nil
+    }
+
     public func focus(on slot: Int?) {
         guard !isDiscarded, !isFinished else { return }
         meta.focusedSlot = slot
@@ -1033,6 +1128,7 @@ public final class LiveSession: LiveSessionControlling {
         askedSlots.insert(current.slot)
         suggestion = nil
         guard accept, !isDiscarded, !isFinished else { return }
+        addedVoiceSlots.insert(current.slot)
         if let index = meta.speakers.firstIndex(where: { $0.slot == current.slot }) {
             meta.speakers[index].voiceID = current.voice.id
             if meta.speakers[index].name == nil { meta.speakers[index].name = current.voice.name }
@@ -1114,7 +1210,20 @@ public final class LiveSession: LiveSessionControlling {
         guard let matching = deps.voiceMatching else {
             throw CoordinatorError.notEnoughCleanSpeech
         }
-        let samples = cleanSamples(forSlot: slot)
+        let samples: [Float]
+        if let enrollment, enrollment.slot == slot {
+            let width = AudioChunk.sampleRate / 100
+            var fresh: [Float] = []
+            fresh.reserveCapacity(VoiceLock.required * width)
+            for frame in enrollment.frames {
+                let offset = frame * width - Int(ring.startSample)
+                guard offset >= 0, offset + width <= ring.samples.count else { break }
+                fresh.append(contentsOf: ring.samples[offset..<(offset + width)])
+            }
+            samples = fresh.count == VoiceLock.required * width ? fresh : cleanSamples(forSlot: slot)
+        } else {
+            samples = cleanSamples(forSlot: slot)
+        }
         guard samples.count >= AudioChunk.sampleRate * 3 else {
             throw CoordinatorError.notEnoughCleanSpeech
         }
@@ -1142,6 +1251,7 @@ public final class LiveSession: LiveSessionControlling {
         guard !isFinished, !isDiscarded else { return }
         isFinished = true
         isFinishing = true
+        cancelVoiceLock()
         status = .finishing
         level = 0
         partialText = ""
@@ -1249,6 +1359,7 @@ public final class LiveSession: LiveSessionControlling {
     /// then deletes the folder, so a late write cannot resurrect it.
     public func discard() async {
         guard !isDiscarded else { return }
+        cancelVoiceLock()
         isDiscarded = true
         isFinishing = false
         userPaused = false

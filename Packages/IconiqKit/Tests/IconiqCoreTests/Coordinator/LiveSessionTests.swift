@@ -260,6 +260,59 @@ final class LiveSessionTests: XCTestCase {
         await live.finish()
     }
 
+    func testVoiceLockRequiresFreshUnambiguousSpeech() {
+        func frames(_ start: Int, _ count: Int, _ a: Float, _ b: Float) -> SpeakerFrames {
+            SpeakerFrames(firstFrame: start, slotCount: 2,
+                          probabilities: Array(repeating: [a, b], count: count).flatMap { $0 })
+        }
+        var lock = VoiceLock(start: 5)
+        XCTAssertNil(lock.consume(frames(0, 500, 0.99, 0)))
+        XCTAssertNil(lock.consume(frames(500, 300, 0, 0)))
+        XCTAssertNil(lock.consume(frames(800, 200, 0.95, 0)))
+        XCTAssertNil(lock.consume(frames(800, 200, 0.95, 0)))
+        XCTAssertNil(lock.consume(frames(1000, 10, 0.9, 0.8)))
+        XCTAssertNil(lock.consume(frames(1010, 200, 0.95, 0)))
+        XCTAssertNil(lock.consume(frames(1210, 299, 0.1, 0.9)))
+        XCTAssertEqual(lock.consume(frames(1509, 1, 0.1, 0.9)), 1)
+    }
+
+    func testManualVoiceLockCanCancelAndRememberWithoutTranscript() async throws {
+        let world = World()
+        let meta = SessionMeta(title: "Lecture", engine: .nemotron)
+        _ = try await world.saveSession(meta)
+        let live = world.makeLiveSession(meta: meta)
+        try await live.start()
+        let tracker = world.trackers.at(0)
+        let capture = world.captures.at(0)
+        live.startVoiceLock()
+        XCTAssertEqual(live.voiceLockProgress, 0)
+        live.cancelVoiceLock()
+        capture.emitChunk(start: 0, seconds: 3)
+        await waitUntil("first speaker") { live.elapsed == 3 }
+        await tracker.emitFrames(SpeakerFrames(firstFrame: 0, slotCount: 1,
+                                                probabilities: Array(repeating: 0.9, count: 300)))
+        await waitUntil("tracked") { live.activeSlot == 0 }
+        XCTAssertNil(live.meta.focusedSlot)
+        XCTAssertTrue(live.addedVoiceSlots.isEmpty)
+
+        live.startVoiceLock()
+        capture.emitChunk(start: 3, seconds: 3)
+        await waitUntil("second speaker") { live.elapsed == 6 }
+        await tracker.emitFrames(SpeakerFrames(firstFrame: 300, slotCount: 2,
+            probabilities: Array(repeating: [Float(0), 0.95], count: 300).flatMap { $0 }))
+        await waitUntil("manual focus") { live.meta.focusedSlot == 1 }
+        XCTAssertEqual(live.addedVoiceSlots, [1])
+        XCTAssertNil(live.voiceLockProgress)
+        live.rename(slot: 1, to: "Teacher")
+        try await live.rememberVoice(slot: 1)
+        let voices = try await world.store.voices()
+        XCTAssertEqual(voices.first?.name, "Teacher")
+        live.startVoiceLock()
+        live.pause()
+        XCTAssertNil(live.voiceLockProgress)
+        await live.finish()
+    }
+
     func testVoiceSuggestionAskedOnceAndRememberVoice() async throws {
         let world = World()
         try await world.store.save([VoiceProfile(name: "Dr A", embedding: [1, 0])])

@@ -20,6 +20,14 @@ struct ASCIIVisualizer: View {
             let columns = max(1, Int(size.width / cellW))
             let grey = (132.0, 128.0, 122.0)
             let orange = (255.0, 150.0, 56.0)
+            let mix = min(max(heat, 0), 1)
+            let color = Color(red: (grey.0 + (orange.0 - grey.0) * mix) / 255,
+                              green: (grey.1 + (orange.1 - grey.1) * mix) / 255,
+                              blue: (grey.2 + (orange.2 - grey.2) * mix) / 255)
+            // Resolve each distinct glyph once per canvas, independent of its opacity.
+            var glyphs: [Character: GraphicsContext.ResolvedText] = [:]
+            let tick = Int(time * 9)
+            let edgeTick = Int(time * 6)
             for x in 0..<columns {
                 let rows = VisualizerMath.height(column: x, columns: columns, level: level, time: time)
                 let rowCount = Int(ceil(rows))
@@ -33,22 +41,22 @@ struct ASCIIVisualizer: View {
                     }
                     let d = rows > 0 ? 1 - Double(r) / rows : 0
                     let edge = rows - Double(r) < 1.6
-                    let flickerPhase: Double = Double(x) * 12.9 + Double(r) * 78.2 + Double(Int(time * 9)) * 3.7
+                    let flickerPhase: Double = Double(x) * 12.9 + Double(r) * 78.2 + Double(tick) * 3.7
                     let flicker: Double = 0.12 * sin(flickerPhase)
                     let k = max(1, min(9, Int(((1 - d * 0.95 + flicker) * 9).rounded())))
                     let ch: Character = edge
-                        ? asciiEdge[(x * 7 + Int(time * 6) + r * 3) % asciiEdge.count]
+                        ? asciiEdge[(x * 7 + edgeTick + r * 3) % asciiEdge.count]
                         : asciiRamp[min(9, k)]
                     if ch == " " && !edge { continue }
-                    let mix = min(max(heat, 0), 1)
-                    let red = grey.0 + (orange.0 - grey.0) * mix
-                    let green = grey.1 + (orange.1 - grey.1) * mix
-                    let blue = grey.2 + (orange.2 - grey.2) * mix
-                    let alpha = edge ? 1.0 : 0.22 + 0.6 * pow(1 - d, 1.2)
-                    let text = Text(String(ch))
-                        .font(IQ.ascii)
-                        .foregroundColor(Color(red: red / 255, green: green / 255, blue: blue / 255).opacity(alpha))
-                    ctx.draw(ctx.resolve(text), at: CGPoint(x: Double(x) * Double(cellW) + 3, y: Double(size.height) - Double(r + 1) * Double(cellH) + Double(cellH) * 0.72))
+                    let glyph: GraphicsContext.ResolvedText
+                    if let cached = glyphs[ch] {
+                        glyph = cached
+                    } else {
+                        glyph = ctx.resolve(Text(String(ch)).font(IQ.ascii).foregroundColor(color))
+                        glyphs[ch] = glyph
+                    }
+                    ctx.opacity = edge ? 1.0 : 0.22 + 0.6 * pow(1 - d, 1.2)
+                    ctx.draw(glyph, at: CGPoint(x: Double(x) * Double(cellW) + 3, y: Double(size.height) - Double(r + 1) * Double(cellH) + Double(cellH) * 0.72))
                 }
             }
         }

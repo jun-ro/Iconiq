@@ -53,7 +53,7 @@ struct SheetShell<Content: View>: View {
                 Capsule().fill(IQ.grabber).frame(width: 44, height: 6)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 4)
+                    .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
                         .updating($pull) { value, offset, transaction in
                             transaction.animation = nil
                             offset = max(0, value.translation.height)
